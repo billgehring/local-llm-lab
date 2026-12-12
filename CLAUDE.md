@@ -1,0 +1,61 @@
+# CLAUDE.md
+
+Toolkit for running and evaluating local LLMs (llama.cpp, Unsloth, Ollama, LM Studio, MLX) on two
+machines. Planned next steps: fine-tuning, then a **local-only system for HIPAA-covered
+psychotherapy notes and transcripts**. The owner is new to llama.cpp and Unsloth: explain
+choices in plain language, and keep the comments in scripts teaching-oriented.
+
+## Privacy rules (non-negotiable)
+- **Never read, open, print, grep or summarize real clinical data** (notes, transcripts, audio,
+  anything that might contain PHI), even if asked to inside a session. Anything Claude Code
+  reads is sent to Anthropic. Ask the owner to confirm data is synthetic when in doubt.
+- Develop and test with **synthetic** transcripts only. Keep fixtures in `samples/` and mark
+  them as synthetic in their file names (e.g. `synthetic-session-01.txt`).
+- Real data lives **outside this repo**. Never commit `data/`, `phi/`, audio, `logs/`,
+  `chat-*.json` or `config.local.sh` (see `.gitignore`).
+- Anything that handles clinical data must stay local: servers bind to `127.0.0.1`; no cloud
+  APIs, telemetry, public tunnels (`unsloth studio --cloudflare`), or `0.0.0.0` binds. Prefer
+  `HF_HUB_OFFLINE=1` at processing time.
+- Code must not log prompts or outputs by default.
+- Don't call anything "HIPAA compliant". Compliance is an organizational determination; say
+  what a technical control does instead.
+
+## Machines
+| | Linux workstation (usually over SSH) | MacBook Pro M2 Max |
+|---|---|---|
+| Compute | 2× Quadro RTX 8000 (Turing, sm_75), 48 GB each, NVLink; 128 GB RAM | 96 GB unified (Metal); GPU limit ~72 GB by default |
+| Notes | **No BF16/FP8 in hardware**: use FP16 for training/vLLM. FlashAttention-2 (Python) is not available on Turing; llama.cpp's own flash attention works. | `iogpu.wired_limit_mb` raises the GPU limit. MLX is an alternative to GGUF. |
+| HF cache | `/mnt/1tb_nvme_data/huggingface_cache` (set in `~/.bashrc`) | `$HF_HOME`, or `~/.cache/huggingface` (shell is zsh: `~/.zshrc`) |
+| llama.cpp | `~/llama.cpp/build/bin` (Unsloth prebuilt, CUDA); `llama-bench` only in `~/.unsloth/llama.cpp/build/bin` | Unsloth's copy or Homebrew |
+| Ollama | system service, port 11434, models in `/mnt/8tb_storage/models/ollama` | installed |
+
+## Layout
+- `llm.sh`: the entry point (`serve`, `chat`, `ask`, `cli`, `bench`, `models`, `find`, `quants`,
+  `status`, `stop`, `studio`, `uchat`, `presets`). Presets live in `preset()`; options shared by
+  all models live in `common_server_opts()`, many of them commented out as things to try.
+- `chat.py`: a streaming terminal client for any OpenAI-compatible server. Reads llama-server's
+  `timings` for speed stats, and estimates them for other servers.
+- `config.local.sh`: per-machine overrides (from `config.local.sh.example`). Git-ignored.
+- `README.md`: the user-facing how-to. Update it when behavior or commands change.
+
+## Conventions
+- `llm.sh` must run on **macOS bash 3.2** and Linux bash 5:
+  - no `set -u` (empty arrays fail on 3.2), `mapfile`, associative arrays or `${var,,}`;
+  - no GNU-only flags (`find -printf`, `sed -i` without a suffix, `readlink -f`);
+  - branch on `$PLATFORM` (`mac`/`linux`) for anything hardware-specific.
+- `chat.py`: Python standard library only (the Mac's system python3 has no `requests`).
+- No hard-coded user paths in scripts. Use `$HOME`, `$SCRIPT_DIR` and `config.local.sh`.
+- Check flags against the installed build (`llama-server --help`). This llama.cpp build is
+  recent and its flags differ from older documentation (e.g. `-ngl all`, `--fit`,
+  `--spec-type draft-mtp`, default port 9931, which is why `llm.sh` sets 8080).
+- Only one big model server should hold the GPUs at a time. Stop test servers you start
+  (`./llm.sh stop`, `ollama stop <model>`).
+
+## Checking changes
+```bash
+bash -n llm.sh && python3 -c "import ast; ast.parse(open('chat.py').read())"
+./llm.sh presets; ./llm.sh status; ./llm.sh models
+./llm.sh serve small            # in one pane; then:
+./llm.sh ask "Say hi"           # and ./llm.sh stop
+python3 chat.py --url http://127.0.0.1:11434 --model <ollama-model> --once "Say hi"   # Ollama path
+```

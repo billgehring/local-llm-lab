@@ -1,0 +1,16 @@
+# per-machine settings (paths, tokens)
+config.local.sh
+# server logs and saved chats can contain whatever was typed into a model
+logs/
+chat-*.json
+# never commit confidential data, transcripts or notes (see CLAUDE.md)
+data/
+phi/
+*.wav
+*.mp3
+*.m4a
+# models are far too large for git
+*.gguf
+*.safetensors
+__pycache__/
+.DS_Store

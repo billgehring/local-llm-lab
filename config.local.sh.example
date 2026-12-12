@@ -1,0 +1,17 @@
+# config.local.sh: settings for THIS machine. Copy this file to config.local.sh and edit.
+# llm.sh reads it on every run. config.local.sh is in .gitignore (it holds local paths,
+# maybe a token), so each machine keeps its own copy.
+
+# Where Hugging Face models are stored. Best set in your shell startup file instead
+# (~/.bashrc on Linux, ~/.zshrc on the Mac) so that Unsloth and Python use it too.
+# HF_HOME=/path/to/big/disk/huggingface_cache
+
+# Folder containing llama-server / llama-cli / llama-bench. Leave unset to auto-detect
+# (~/llama.cpp/build/bin, ~/.unsloth/llama.cpp/build/bin, Homebrew, PATH).
+# LLAMA_BIN=$HOME/llama.cpp/build/bin
+
+# Preset used by "llm.sh serve" with no argument.
+# DEFAULT_PRESET=qwen4-q4
+
+# PORT=8080
+# HF_TOKEN=hf_xxx      # only for gated models. Keep tokens out of git.
