@@ -13,5 +13,14 @@
 # Preset used by "llm.sh serve" with no argument.
 # DEFAULT_PRESET=qwen4-q4
 
-# PORT=8080
+# PORT=8080            # llama-server's port
+
+# The other backends (see "./llm.sh help"). The defaults are each tool's standard port.
+# OLLAMA_PORT=11434
+# OLLAMA_KEEP_ALIVE=30m   # how long "serve ollama" lets an idle model stay in memory
+# LMS_PORT=1234           # LM Studio
+# LMS_CTX=32768           # LM Studio context length in tokens (unset = LM Studio's default)
+# MLX_PORT=8081           # mlx_lm.server (Mac only)
+# STUDIO_PORT=8888        # Unsloth Studio's web page
+
 # HF_TOKEN=hf_xxx      # only for gated models. Keep tokens out of git.

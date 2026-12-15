@@ -31,8 +31,15 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
 
 ## Layout
 - `llm.sh`: the entry point (`serve`, `chat`, `ask`, `cli`, `bench`, `models`, `find`, `quants`,
-  `status`, `stop`, `studio`, `uchat`, `presets`). Presets live in `preset()`; options shared by
-  all models live in `common_server_opts()`, many of them commented out as things to try.
+  `status`, `stop`, `studio`, `uchat`, `presets`, `help`). `serve` takes a backend as its first
+  word (`ollama`, `lmstudio`, `mlx`; anything else is a llama.cpp preset). `chat` and `ask` find
+  the backend that has a model loaded (`detect_backend()`); `status` and `stop` cover all of them.
+  `studio <preset>` starts Unsloth Studio with a preset (`unsloth studio run`, which renames a few
+  llama-server flags: see `cmd_studio()`). `studio --lan` is the one opt-in `0.0.0.0` bind, for
+  non-clinical experiments only; every default stays on `127.0.0.1`.
+  Presets are llama.cpp-only and live in `preset()`; options shared by all presets live in
+  `common_server_opts()`, many of them commented out as things to try. The comment block at the
+  top of the file is the `help` text: keep it in step with the commands.
 - `chat.py`: a streaming terminal client for any OpenAI-compatible server. Reads llama-server's
   `timings` for speed stats, and estimates them for other servers.
 - `config.local.sh`: per-machine overrides (from `config.local.sh.example`). Git-ignored.
@@ -57,5 +64,6 @@ bash -n llm.sh && python3 -c "import ast; ast.parse(open('chat.py').read())"
 ./llm.sh presets; ./llm.sh status; ./llm.sh models
 ./llm.sh serve small            # in one pane; then:
 ./llm.sh ask "Say hi"           # and ./llm.sh stop
-python3 chat.py --url http://127.0.0.1:11434 --model <ollama-model> --once "Say hi"   # Ollama path
+./llm.sh serve ollama <small-ollama-model>   # Ollama path; then:
+./llm.sh ask "Say hi"           # and ./llm.sh stop
 ```

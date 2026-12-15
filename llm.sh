@@ -1,45 +1,67 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  llm.sh: run local LLMs from the command line with llama.cpp and Unsloth.
+#  llm.sh: ONE script to run local LLMs with llama.cpp, Ollama, LM Studio, MLX and Unsloth.
 #
-#  Works on both machines (it detects which one it's on):
-#    Linux workstation: 2x Quadro RTX 8000 (Turing, 48 GB each = 96 GB VRAM, NVLink),
-#                       128 GB RAM. Usually reached over SSH.
-#    MacBook Pro M2:    96 GB unified memory shared by the CPU and GPU (Metal).
-#  Per-machine settings (paths, port, default model) go in config.local.sh
-#  (copy config.local.sh.example). That file is not committed to git.
+#  THE IDEA
+#   All of these tools do the same two things: they load a model into GPU memory, and they
+#   offer it at a local web address that speaks the same language (an "OpenAI-compatible
+#   API"). A tool that does this is called a BACKEND here. So the routine never changes:
 #
-#  QUICK START (two SSH windows, or use tmux, see the bottom of this file):
-#     Window 1:  ./llm.sh serve            # start the model server (default preset)
-#     Window 2:  ./llm.sh chat             # chat with it in the terminal
+#     1)  ./llm.sh serve ...    load a model with ONE backend (table below)
+#     2)  ./llm.sh chat         talk to it. It finds whichever backend has a model loaded.
+#     3)  ./llm.sh stop         unload everything and free the GPU memory
 #
-#  OTHER COMMANDS:
-#     ./llm.sh serve <preset>     start the server with another model/preset (list below)
-#     ./llm.sh cli   <preset>     chat with no server at all (llama-cli, the simplest)
-#     ./llm.sh ask "question"     one question to the running server, then exit
-#     ./llm.sh bench <file.gguf>  measure raw speed (tokens/sec) with llama-bench
-#     ./llm.sh studio             start Unsloth Studio (web UI), see the SSH tunnel notes
-#     ./llm.sh uchat [hf-model]   Unsloth's own terminal chat ("unsloth chat")
-#     ./llm.sh models             list downloaded models and disk use
-#     ./llm.sh find <words>       search Hugging Face for GGUF models
-#     ./llm.sh quants <repo>      list a repo's quants and their sizes
-#     (README.md in this folder: how to try other models and other servers)
-#     ./llm.sh status             is a server running? what's loaded? GPU memory?
-#     ./llm.sh stop               stop a running llama-server
-#     ./llm.sh presets            list the presets in this file
+#  STEP 1: PICK A BACKEND
+#     ./llm.sh serve [preset]           llama.cpp    Most control and the best speed stats. Uses
+#                                                    the PRESETS in this file (./llm.sh presets).
+#                                                    Stays in the foreground: chat from a 2nd window.
+#     ./llm.sh serve hf <repo>:<quant>  llama.cpp    Any GGUF model on Hugging Face, no preset needed.
+#     ./llm.sh serve ollama <model>     Ollama       Easiest. Model names: ollama list
+#     ./llm.sh serve lmstudio <model>   LM Studio    Model names: lms ls
+#     ./llm.sh serve mlx <hf-repo>      MLX          Mac only (Apple's own format). Foreground.
+#     ./llm.sh studio [preset] [--lan]  Unsloth Studio: a web page with its own chat (and fine-tuning).
+#                                                    With a preset, that model and its settings are loaded
+#                                                    for you; without one, you pick a model in the browser.
+#                                                    --lan lets other devices on your network open it
+#                                                    (http://<this machine>:8888). Not for confidential data.
+#   No server at all, for a quick try:
+#     ./llm.sh cli [preset]             llama.cpp's llama-cli, chatting directly in this window
+#     ./llm.sh uchat [hf-model]         Unsloth's terminal chat ("unsloth chat")
 #
-#  HOW IT FITS TOGETHER
-#   * llama-server loads ONE model onto the GPUs and serves an OpenAI-compatible
-#     API at http://127.0.0.1:8080 (plus a web chat UI at the same address).
-#   * chat.py (next to this script) is a small terminal client for that API.
-#     You can change sampling settings (temperature etc.) mid-chat without
-#     reloading the model. It prints speed stats after every reply.
-#   * Settings fall into two kinds:
-#       LOAD-TIME (need a server restart): model, quant, context size (-c),
-#         GPU split, KV-cache type, speculative decoding, batch sizes.
-#       PER-REQUEST (change any time in chat.py): temp, top_p, top_k, min_p,
-#         repeat penalties, max tokens, thinking on/off, system prompt.
+#  STEP 2: TALK TO IT
+#     ./llm.sh chat                     chat with whatever is loaded (chat.py, with speed stats)
+#     ./llm.sh chat ollama [model]      name the backend yourself (llama, ollama, lmstudio, mlx)
+#     ./llm.sh chat --resume [name]     continue a saved chat (chat-<name>.json; no name = the
+#                                       last one used). It is saved again after every reply
+#     ./llm.sh ask "question"           one question, one answer, then exit
+#     a browser at http://127.0.0.1:8080   llama.cpp only: llama-server's own chat page. It uses
+#                                       the preset's settings (SSH tunnel: bottom of this file)
+#
+#  STEP 3: LOOK AROUND, CLEAN UP
+#     ./llm.sh status                   what is running or loaded in each backend; GPU memory
+#     ./llm.sh stop [backend]           unload models and free the GPUs (no name = all backends,
+#                                       Unsloth Studio included)
+#     ./llm.sh presets                  the llama.cpp presets: name, model, context size, notes
+#     ./llm.sh models                   every model on disk, in all three stores, with sizes
+#     ./llm.sh find <words>             search Hugging Face for GGUF models
+#     ./llm.sh quants <repo>            list a repo's quants and their sizes
+#     ./llm.sh bench <file.gguf>        measure raw speed (tokens/sec) with llama-bench
+#
+#  GOOD TO KNOW
+#   * Load ONE big model at a time. Two backends that both hold a model fight over GPU memory.
+#   * Presets belong to llama.cpp only. Ollama and LM Studio keep their own model lists and
+#     settings, so you give them a model name instead of a preset.
+#   * Everything listens on 127.0.0.1 only: nothing is reachable from other computers, except
+#     through an SSH tunnel (bottom of this file) or when you ask for it with "studio --lan".
+#   * With llama.cpp, settings fall into two kinds:
+#       LOAD-TIME (need a server restart): model, quant, context size (-c), GPU split,
+#         KV-cache type, speculative decoding, batch sizes.
+#       PER-REQUEST (change any time inside the chat): temp, top_p, top_k, min_p, repeat
+#         penalties, max tokens, thinking on/off, system prompt.
 #     The --temp/--top-p/... flags given to the server are only DEFAULTS.
+#   * Works on both machines (it detects which one it's on). Per-machine settings go in
+#     config.local.sh (copy config.local.sh.example). More help: README.md, and the notes on
+#     SSH and tmux at the bottom of this file.
 # =============================================================================
 
 # No "set -u": macOS ships bash 3.2, which treats an empty option list ("${EXTRA[@]}") as an error.
@@ -64,7 +86,16 @@ HF_HOME="${HF_HOME:-$HOME/.cache/huggingface}"
 HOST=127.0.0.1   # only this machine can connect (safe). Reach it from another computer with
                  # an SSH tunnel (see the bottom of this file). 0.0.0.0 opens it to the network:
                  # NEVER do that with confidential data.
-PORT=8080
+PORT=8080        # llama-server (llama.cpp)
+
+# The other backends, each on its own port so they never collide with llama-server.
+OLLAMA_PORT=11434       # Ollama's standard port
+OLLAMA_KEEP_ALIVE=30m   # how long "serve ollama" keeps the model in memory before the first chat
+LMS_PORT=1234           # LM Studio's standard port
+LMS_CTX=""              # LM Studio context length in tokens; empty = LM Studio's own default
+MLX_PORT=8081           # mlx_lm.server (Mac). Its own default, 8080, would clash with llama-server.
+STUDIO_PORT=8888        # Unsloth Studio's web page
+
 if [[ $PLATFORM == mac ]]; then
   DEFAULT_PRESET=qwen4-q4      # the 62 GB Q8 needs the GPU memory limit raised (see README)
 else
@@ -89,18 +120,103 @@ find_bin() {
   return 1
 }
 
+# ---------- the backends: is each one up, and what has it loaded? ---------------
+# Every backend answers plain HTTP on this machine, so "is it up?" is a quick curl.
+# "-m 2" = give up after 2 seconds, "-sf" = print nothing and fail on an error.
+OLLAMA_URL="http://127.0.0.1:$OLLAMA_PORT"
+LMS_URL="http://127.0.0.1:$LMS_PORT"
+MLX_URL="http://127.0.0.1:$MLX_PORT"
+
+is_backend() { case "${1:-}" in llama|ollama|lmstudio|mlx) return 0 ;; esac; return 1; }
+
+# LM Studio's command-line tool. It is often not on the PATH, so look in its home too.
+lms_bin() {
+  if [[ -x "$HOME/.lmstudio/bin/lms" ]]; then echo "$HOME/.lmstudio/bin/lms"; return; fi
+  command -v lms 2>/dev/null
+}
+
+llama_up()  { curl -sf -m 2 "http://$HOST:$PORT/health" >/dev/null 2>&1; }
+# llama-server only answers once its model is loaded. Before that (downloading, loading) the
+# process exists but "up" is false, so look for the process too.
+llama_starting() { pgrep -f "llama-server.*--port $PORT" >/dev/null 2>&1; }
+ollama_up() { curl -sf -m 2 "$OLLAMA_URL/api/version"   >/dev/null 2>&1; }
+lms_up()    { curl -sf -m 2 "$LMS_URL/v1/models"        >/dev/null 2>&1; }
+mlx_up()    { curl -sf -m 2 "$MLX_URL/v1/models"        >/dev/null 2>&1; }
+studio_up() { curl -sf -m 2 "http://127.0.0.1:$STUDIO_PORT/api/health" >/dev/null 2>&1; }
+
+# Names of the models a backend has in memory right now, one per line (nothing = none).
+# Ollama is a service that is always running, so "up" tells you little: what matters is
+# whether a model is loaded. The same goes for LM Studio's background helper.
+ollama_loaded() {
+  curl -sf -m 2 "$OLLAMA_URL/api/ps" 2>/dev/null | python3 -c '
+import sys, json
+for m in json.load(sys.stdin).get("models", []):
+    print(m["name"])' 2>/dev/null || true
+}
+lms_loaded() {   # chat models only: an embedding model can't hold a conversation
+  local lms; lms=$(lms_bin) || return 0
+  "$lms" ps --json 2>/dev/null | python3 -c '
+import sys, json
+for m in json.load(sys.stdin):
+    if m.get("type", "llm") == "llm":
+        print(m["identifier"])' 2>/dev/null || true
+}
+# mlx_lm.server is started with "--model NAME"; read NAME back from the process list.
+mlx_model() {
+  ps -axo command 2>/dev/null | grep '[m]lx_lm.server' | sed -n 's/.*--model \([^ ]*\).*/\1/p' | head -1 || true
+}
+
+# Which backend should "chat" and "ask" talk to? The first one that has a model ready.
+detect_backend() {
+  if llama_up; then echo llama; return; fi
+  if mlx_up;   then echo mlx; return; fi
+  if [[ -n "$(ollama_loaded)" ]]; then echo ollama; return; fi
+  if lms_up && [[ -n "$(lms_loaded)" ]]; then echo lmstudio; return; fi
+  return 0
+}
+
+# Two big models at once fight over GPU memory (the second one loads slowly, or partly on the
+# CPU). Before loading with one backend, say so if another one already holds a model.
+warn_if_busy() {   # $1 = the backend about to be used
+  local me="$1" busy="" m
+  if [[ $me != llama ]] && { llama_up || llama_starting; }; then busy+="     llama-server on port $PORT        free it:  $0 stop llama"$'\n'; fi
+  if [[ $me != mlx ]] && mlx_up; then    busy+="     MLX server on port $MLX_PORT          free it:  $0 stop mlx"$'\n'; fi
+  if [[ $me != studio ]] && studio_up; then
+    busy+="     Unsloth Studio on port $STUDIO_PORT (it may hold a model)   free it:  $0 stop studio"$'\n'
+  fi
+  if [[ $me != ollama ]]; then
+    m=$(ollama_loaded | tr '\n' ' ')
+    [[ -n "$m" ]] && busy+="     Ollama: $m      free it:  $0 stop ollama"$'\n'
+  fi
+  if [[ $me != lmstudio ]]; then
+    m=$(lms_loaded | tr '\n' ' ')
+    [[ -n "$m" ]] && busy+="     LM Studio: $m      free it:  $0 stop lmstudio"$'\n'
+  fi
+  if [[ -n "$busy" ]]; then
+    echo "!! Another backend already has a model in memory:"
+    printf '%s' "$busy"
+    echo "   Loading a second big model makes both slow. Continuing anyway; Ctrl-C to cancel."
+    echo
+  fi
+  return 0
+}
+
 need_jq() {
   command -v jq >/dev/null || { echo "This needs jq. Mac: brew install jq   Linux: sudo apt install jq" >&2; exit 1; }
 }
 
 # =============================================================================
-#  PRESETS: pick a model and its load-time options.
+#  PRESETS: pick a model and its load-time options. For llama.cpp only ("serve" and "cli").
+#  Ollama and LM Studio keep their own model lists, so they take a model name instead.
+#  The comment after each name is what "./llm.sh presets" prints as the note.
 #  Each preset sets:
 #    MODEL   -hf "repo:QUANT"  (downloads on first use, cached afterwards), or
 #            -m /path/to/file.gguf for a local file
 #    CTX     context length in tokens (memory grows with this)
 #    EXTRA   other llama-server flags for this model
 #    SAMPLE  default sampling (the model card's recommended values)
+#    SYSTEM_FILE  (optional) a text file holding the system prompt: the standing instructions
+#            or persona. "serve" tells you the chat command that sends it; "cli" loads it itself.
 #
 #  Picking a QUANT ("UD-Q4_K_XL", "Q8_0", ...):
 #    smaller number = smaller file + faster + slightly lower quality.
@@ -117,6 +233,7 @@ need_jq() {
 #  Presets marked [Linux] are sized for the workstation and won't load on the Mac as written.
 # =============================================================================
 preset() {
+  SYSTEM_FILE=""    # optional: a text file with the system prompt for this preset (see "creative")
   case "${1:-$DEFAULT_PRESET}" in
 
   # --- Your original command, as a preset (Qwen4 35B MoE, 3B active: fast) ------
@@ -127,6 +244,59 @@ preset() {
            --spec-type draft-mtp --spec-draft-n-max 2)
     SAMPLE=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
     ;;
+  # --- Persona / role-play chat: the same model as qwen4, tuned for lively, varied replies.
+  # Settings suggested by Qwen4 itself for a flirtatious direct-message chat with an imaginary
+  # partner. The thinking behind them:
+  #   * top-k and top-p are switched off, so no word is ruled out just for being unusual;
+  #   * min-p then removes only the really unlikely words (below 5% of the top choice);
+  #   * DRY ("don't repeat yourself") penalizes re-using whole phrases from earlier in the
+  #     chat, which is what makes long role-play go stale. It replaces the older repeat penalty.
+  creative)         # Qwen4 Q8 for persona chat: loose sampling + DRY anti-repetition. Persona text: rp.txt
+    MODEL=(-hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL)
+    CTX=32768
+    EXTRA=(
+      -fa on -ctk q8_0 -ctv q8_0     # context memory in 8-bit instead of 16 (needs flash attention on)
+      -np 1                          # one conversation at a time, so it gets the whole context
+      # Not in Qwen4's list, but worth trying (remove the "#" to switch one on):
+      # --spec-type draft-mtp --spec-draft-n-max 2   # faster replies, same quality (as in "qwen4")
+      # --reasoning off              # no "thinking" before each reply: quicker, more like a real DM
+    )
+    SAMPLE=(
+      --temp 1.0
+      --top-k 0 --top-p 1.0          # 0 and 1.0 mean "off"
+      --min-p 0.05
+      --dry-multiplier 0.7 --dry-base 1.75 --dry-allowed-length 2
+      --repeat-penalty 1.0 --repeat-last-n 512     # 1.0 = off, so the 512 has no effect (see next line)
+      # --dry-penalty-last-n 512     # how far back DRY looks for repeats (default: only 64 tokens)
+    )
+    # The persona ("system prompt") is a plain text file next to llm.sh. llama-server has no
+    # option to load one, so the chat sends it:  ./llm.sh chat --system-file rp.txt
+    SYSTEM_FILE=rp.txt
+    ;;
+
+  creativea)         # Qwen4 Q8 for persona chat: loose sampling + DRY anti-repetition. Persona text: rp.txt
+    MODEL=(-hf huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF )
+    CTX=32768
+    EXTRA=(
+      -fa on -ctk q8_0 -ctv q8_0     # context memory in 8-bit instead of 16 (needs flash attention on)
+      -np 1                          # one conversation at a time, so it gets the whole context
+      # Not in Qwen4's list, but worth trying (remove the "#" to switch one on):
+      # --spec-type draft-mtp --spec-draft-n-max 2   # faster replies, same quality (as in "qwen4")
+      # --reasoning off              # no "thinking" before each reply: quicker, more like a real DM
+    )
+    SAMPLE=(
+      --temp 1.0
+      --top-k 0 --top-p 1.0          # 0 and 1.0 mean "off"
+      --min-p 0.05
+      --dry-multiplier 0.7 --dry-base 1.75 --dry-allowed-length 2
+      --repeat-penalty 1.0 --repeat-last-n 512     # 1.0 = off, so the 512 has no effect (see next line)
+      # --dry-penalty-last-n 512     # how far back DRY looks for repeats (default: only 64 tokens)
+    )
+    # The persona ("system prompt") is a plain text file next to llm.sh. llama-server has no
+    # option to load one, so the chat sends it:  ./llm.sh chat --system-file rp.txt
+    SYSTEM_FILE=rp.txt
+    ;;
+
 
   # Same model with a smaller quant: faster, leaves room for a bigger context.
   qwen4-q4)         # ~36 GB. Default on the Mac
@@ -194,7 +364,7 @@ preset() {
     ;;
 
   # --- A GGUF file you already have on disk ------------------------------------
-  local)
+  local)            # a .gguf file already on disk. Edit the path in llm.sh first.
     MODEL=(-m /path/to/your-model.gguf)
     CTX=32768
     EXTRA=()
@@ -202,7 +372,7 @@ preset() {
     ;;
 
   # --- ANY Hugging Face GGUF repo: ./llm.sh serve hf user/repo-GGUF:QUANT ---
-  hf)
+  hf)               # any GGUF repo on Hugging Face:  serve hf user/Repo-GGUF:QUANT
     [[ -n "${2:-}" ]] || { echo "usage: $0 serve hf user/Repo-GGUF:QUANT"; exit 1; }
     MODEL=(-hf "$2")
     CTX=32768
@@ -281,38 +451,315 @@ common_server_opts() {
 #  Commands
 # =============================================================================
 cmd_serve() {
+  # The first word picks the backend. Anything else is a llama.cpp preset name.
+  case "${1:-}" in
+    ollama)   shift; serve_ollama "$@" ;;
+    lmstudio) shift; serve_lmstudio "$@" ;;
+    mlx)      shift; serve_mlx "$@" ;;
+    llama)    shift; serve_llama "$@" ;;
+    *)        serve_llama "$@" ;;
+  esac
+}
+
+# Runs beside llama-server while it starts (the "&" above puts it in the background) and says
+# what is going on: how the download is doing, then when the model is ready to use.
+# It is a few lines of Python because that makes the Hugging Face size lookup easy. It ends by
+# itself when the server is ready, or when llm.sh ends (Ctrl-C).
+#   $1 = Hugging Face repo ("" for a local file)   $2 = that repo's blobs folder in the cache
+#   $3 = the chat command to suggest once the model is ready
+watch_startup() {
+  # "exec" replaces this background copy of the shell with Python, so Python's parent is
+  # llm.sh itself ($$) and it can notice when llm.sh ends.
+  exec python3 - "$1" "$2" "http://$HOST:$PORT/health" "$$" "$3" <<'PY'
+import glob, json, os, sys, time, urllib.request
+repo, blobs, health, parent, chatcmd = sys.argv[1:6]
+
+def expected_sizes():
+    """Ask Hugging Face how big each file in the repo is. Files in the cache are named by
+    their checksum ("oid"), so this maps checksum -> size in bytes. Empty if it can't tell."""
+    try:
+        req = urllib.request.Request(f"https://huggingface.co/api/models/{repo}/tree/main?recursive=true")
+        if os.environ.get("HF_TOKEN"):
+            req.add_header("Authorization", "Bearer " + os.environ["HF_TOKEN"])
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return {f["lfs"]["oid"]: f["size"] for f in json.load(r) if f.get("lfs")}
+    except Exception:
+        return {}
+
+sizes = None; last = None; downloading = False
+while True:
+    time.sleep(10)
+    if os.getppid() != int(parent):          # llm.sh is gone (Ctrl-C, or the server failed)
+        break
+    try:
+        urllib.request.urlopen(health, timeout=2)     # answers "ok" once the model is loaded
+        print(f"\n>> READY. The model is loaded. In another window:  {chatcmd}", flush=True)
+        print(f">>        Or chat in a browser:  {health.rsplit('/', 1)[0]}\n", flush=True)
+        break
+    except Exception:
+        pass
+    # Files still on their way are called <checksum>.downloadInProgress
+    parts = glob.glob(os.path.join(blobs, "*.downloadInProgress")) if repo else []
+    if not parts:
+        if downloading:
+            print(">> Download finished. Now loading the model into GPU memory...", flush=True)
+            downloading = False
+        continue
+    downloading = True
+    if sizes is None:
+        sizes = expected_sizes()
+    done = sum(os.path.getsize(p) for p in parts)
+    total = sum(sizes.get(os.path.basename(p).split(".")[0], 0) for p in parts)
+    now = time.time()
+    rate = (done - last[0]) / (now - last[1]) if last else None   # bytes per second; None = first look
+    last = (done, now)
+    msg = f">> downloading: {done / 1e9:.1f} GB"
+    if total > done:
+        msg += f" of {total / 1e9:.1f} GB ({100 * done // total}%)"
+    if rate:
+        msg += f", {rate / 1e6:.0f} MB/s"
+        if total > done:
+            msg += f", about {max(1, round((total - done) / rate / 60))} min left"
+    elif rate is not None:
+        msg += "  (no new data in the last 10 s: check the network if this repeats)"
+    print(msg, flush=True)
+PY
+}
+
+# --- llama.cpp: llama-server loads ONE model and stays in the foreground of this window.
+serve_llama() {
   preset "${1:-$DEFAULT_PRESET}" "${2:-}"
   common_server_opts
   local server; server=$(find_bin llama-server)
+  if llama_up || llama_starting; then
+    echo "A llama-server is already running (or still starting) on port $PORT."
+    echo "See it with '$0 status'. Stop it first:  $0 stop llama"; exit 1
+  fi
+  warn_if_busy llama
   local log="$LOG_DIR/server-$(date +%Y%m%d-%H%M%S).log"
-  echo ">> llama-server  ${MODEL[*]}  ctx=$CTX"
+  echo ">> backend: llama.cpp (llama-server)   preset: ${1:-$DEFAULT_PRESET}"
+  echo ">> model:   ${MODEL[*]}   context: $CTX tokens"
   echo ">> API + web UI: http://$HOST:$PORT     log: $log"
-  echo ">> First run downloads the model to $HF_HOME (this can take a while)."
-  echo ">> Wait for 'server is listening', then run '$0 chat' in another window. Ctrl-C stops it."
+  local repo="" blobs=""
+  if [[ ${MODEL[0]} == -hf ]]; then
+    repo=${MODEL[1]%%:*}                                   # "user/Repo-GGUF:QUANT" without the quant
+    blobs="$HF_HOME/hub/models--${repo//\//--}/blobs"      # where its files land in the cache
+    if [[ ${MODEL[1]} != *:* ]]; then
+      echo ">> No quant named: llama.cpp takes Q4_K_M if the repo has one, otherwise the first file."
+      echo "   To choose one yourself, list them with their sizes:"
+      echo "     $0 quants $repo"
+      echo "   and then add the name after a colon:  $0 serve hf $repo:<QUANT>"
+    fi
+    if [[ -d "$blobs" ]]; then
+      echo ">> Step 1 of 2, DOWNLOAD: this repo is in the cache ($HF_HOME)."
+      echo "   A quant that is already there is not downloaded again; a new one is fetched first."
+    else
+      echo ">> Step 1 of 2, DOWNLOAD: not in the cache yet, so llama-server fetches it from huggingface.co"
+      echo "   into $HF_HOME. That is tens of GB: expect several minutes."
+    fi
+    echo "   Public models need no account and no API key. (Gated ones need HF_TOKEN: see README.)"
+    echo "   llama-server prints no progress itself, so llm.sh reports it every 10 seconds below."
+  fi
+  echo ">> Step 2 of 2, LOAD: the model is copied into GPU memory (up to a minute or two)."
+  local chatcmd="$0 chat"
+  if [[ -n "$SYSTEM_FILE" ]]; then
+    chatcmd="$0 chat --system-file $SYSTEM_FILE"
+    echo ">> This preset has a system prompt (its standing instructions or persona) in $SYSTEM_FILE."
+    echo "   The server can't load it, so the chat sends it: use the chat command below."
+    if [[ ! -f "$SCRIPT_DIR/$SYSTEM_FILE" && ! -f "$SYSTEM_FILE" ]]; then
+      echo "   !! $SCRIPT_DIR/$SYSTEM_FILE doesn't exist yet. Create it first: plain text that"
+      echo "      says who the model should be and how it should write."
+    fi
+  fi
+  echo ">> When you see 'READY', run '$chatcmd' in another window. Ctrl-C here stops the server."
+  echo ">> Prefer a browser to the terminal? llama-server has its own chat page at http://$HOST:$PORT"
+  echo "   It uses this preset's settings by itself. From another computer, reach it through an"
+  echo "   SSH tunnel (see the bottom of this file)."
+  if [[ -n "$SYSTEM_FILE" ]]; then
+    echo "   In the browser, paste the text of $SYSTEM_FILE into Settings > 'System message' (once:"
+    echo "   the browser remembers it)."
+  fi
+  echo ">> The 'no API key is set' warning below is about llama-server's own address, not about"
+  echo "   Hugging Face. It is fine here: only this machine can connect (127.0.0.1)."
   echo
+  watch_startup "$repo" "$blobs" "$chatcmd" &
   # Foreground. Prefer the background? Run it inside tmux (see the bottom of this file), or
   # replace the last line with:
   #   nohup "$server" ... > "$log" 2>&1 &
   "$server" "${MODEL[@]}" "${OPTS[@]}" "${EXTRA[@]}" "${SAMPLE[@]}" 2>&1 | tee "$log"
 }
 
+# --- Ollama: a background service that is already running. "Serving" a model just means
+#     asking the service to load it into memory, so this returns straight away.
+serve_ollama() {
+  local model="${1:-}"
+  command -v ollama >/dev/null || { echo "Ollama isn't installed. See https://ollama.com/download"; exit 1; }
+  if ! ollama_up; then
+    echo "The Ollama service isn't answering at $OLLAMA_URL. Start it first:"
+    if [[ $PLATFORM == mac ]]; then echo "  open the Ollama app  (or run 'ollama serve' in another window)"
+    else echo "  sudo systemctl start ollama"; fi
+    exit 1
+  fi
+  if [[ -z "$model" ]]; then
+    echo "usage: $0 serve ollama <model>      Your Ollama models:"; echo
+    ollama list | sed 's/^/  /'
+    echo; echo "Get another one:  ollama pull <name>     (ollama.com/library, or hf.co/user/Repo-GGUF:QUANT)"
+    exit 1
+  fi
+  if ! ollama show "$model" >/dev/null 2>&1; then
+    echo "Ollama has no model called '$model'. See the names with 'ollama list', or download it:"
+    echo "  ollama pull $model"
+    exit 1
+  fi
+  warn_if_busy ollama
+  echo ">> backend: Ollama   model: $model   address: $OLLAMA_URL"
+  echo ">> Loading it into memory (a big model can take a minute or two)..."
+  # A request with a model name and no prompt means "load this model". keep_alive is how long
+  # it may sit idle before Ollama unloads it by itself (the UNTIL column below). Without it
+  # Ollama's own default applies: 5 minutes. Change OLLAMA_KEEP_ALIVE in config.local.sh.
+  curl -sf -m 900 "$OLLAMA_URL/api/generate" \
+       -d "{\"model\":\"$model\",\"keep_alive\":\"$OLLAMA_KEEP_ALIVE\"}" >/dev/null \
+    || { echo "Loading failed. Look at the service's log:  journalctl -u ollama -n 30"; exit 1; }
+  echo
+  ollama ps | sed 's/^/  /'
+  echo
+  # Things llm.sh can't set for Ollama (they are llama-server flags in the presets):
+  #   context size: the CONTEXT column above. Change it for the whole service with the
+  #                 OLLAMA_CONTEXT_LENGTH setting, or per model with a Modelfile ("PARAMETER num_ctx").
+  #   GPU split:    Ollama decides by itself (the PROCESSOR column shows the result).
+  echo ">> Loaded. Chat with it:  $0 chat        Unload it:  $0 stop ollama"
+  echo "   (CONTEXT is how many tokens it can see at once; PROCESSOR should say 100% GPU.)"
+}
+
+# --- LM Studio: its command-line tool "lms" starts a local server and loads a model into it.
+#     Both keep running in the background, so this returns straight away too.
+serve_lmstudio() {
+  local model="${1:-}" lms
+  lms=$(lms_bin) || { echo "LM Studio's 'lms' tool wasn't found (expected at ~/.lmstudio/bin/lms)."; exit 1; }
+  if [[ -z "$model" ]]; then
+    echo "usage: $0 serve lmstudio <model>      Your LM Studio models:"
+    "$lms" ls 2>/dev/null | sed 's/^/  /'
+    echo "Get another one:  lms get <name>     (only the LLM entries can chat, not EMBEDDING ones)"
+    exit 1
+  fi
+  warn_if_busy lmstudio
+  echo ">> backend: LM Studio   model: $model   address: $LMS_URL"
+  # --bind 127.0.0.1 = only this machine can connect (it is the default; stated to be safe).
+  lms_up || "$lms" server start --port "$LMS_PORT" --bind 127.0.0.1
+  local opts=(--gpu max -y)             # --gpu max: put the whole model on the GPU. -y: don't ask questions.
+  [[ -n "$LMS_CTX" ]] && opts+=(-c "$LMS_CTX")     # context length; set LMS_CTX in config.local.sh
+      # other load options (see: lms load --help)
+      # --parallel 1                    # one chat at a time
+      # --ttl 1800                      # unload after 30 idle minutes
+      # --speculative-draft-mtp         # speculative decoding with the model's built-in MTP head
+  "$lms" load "$model" "${opts[@]}"
+  echo
+  "$lms" ps | sed 's/^/  /'
+  echo ">> Loaded. Chat with it:  $0 chat        Unload it:  $0 stop lmstudio"
+}
+
+# --- MLX: Apple's own model format, Mac only. mlx_lm.server stays in the foreground, like
+#     llama-server. Models are Hugging Face repos with "MLX" in the name.
+serve_mlx() {
+  local model="${1:-}"
+  if [[ $PLATFORM != mac ]]; then
+    echo "MLX only runs on Apple Silicon Macs. On this machine use llama.cpp, Ollama or LM Studio."; exit 1
+  fi
+  command -v mlx_lm.server >/dev/null || {
+    echo "mlx_lm.server wasn't found. Install it in a virtual environment and activate it:"
+    echo "  python3 -m venv ~/mlx-venv && source ~/mlx-venv/bin/activate && pip install mlx-lm"; exit 1; }
+  if [[ -z "$model" ]]; then
+    echo "usage: $0 serve mlx <hf-repo>     e.g.  $0 serve mlx unsloth/Qwen4-35B-A3B-MLX-4bit"; exit 1
+  fi
+  if mlx_up; then echo "An MLX server is already running on port $MLX_PORT. Stop it first:  $0 stop mlx"; exit 1; fi
+  warn_if_busy mlx
+  echo ">> backend: MLX (mlx_lm.server)   model: $model   address: $MLX_URL"
+  echo ">> First run downloads the model to $HF_HOME. Then run '$0 chat' in another window. Ctrl-C stops it."
+  echo
+  mlx_lm.server --model "$model" --host 127.0.0.1 --port "$MLX_PORT"
+}
+
+# Work out where "chat" and "ask" should connect. Sets TARGET_URL and TARGET_MODEL, and
+# NSHIFT = how many leading words (backend, model) it used up.
+#   $1 = "chat" or "ask"; the rest are the words the user typed after it.
+pick_target() {
+  local mode="$1"; shift
+  local b=""
+  TARGET_URL=""; TARGET_MODEL=""; NSHIFT=0
+  if is_backend "${1:-}" && { [[ $mode == chat ]] || [[ $# -gt 1 ]]; }; then
+    b="$1"; NSHIFT=1
+    # "chat ollama qwen4:latest": the word after the backend is a model name (not an option).
+    if [[ $mode == chat && -n "${2:-}" && "${2:0:1}" != "-" ]]; then TARGET_MODEL="$2"; NSHIFT=2; fi
+  else
+    b=$(detect_backend)
+    if [[ -z "$b" ]] && llama_starting; then
+      echo "llama-server is still starting: it is downloading or loading its model, so it can't chat yet."
+      echo "Watch its window for 'READY' (or run '$0 status'), then try again."
+      exit 1
+    fi
+    if [[ -z "$b" ]]; then
+      echo "Nothing has a model loaded right now. Load one first, for example:"
+      echo "  $0 serve                    llama.cpp, preset '$DEFAULT_PRESET' (then chat from a second window)"
+      echo "  $0 serve ollama <model>     Ollama"
+      echo "See '$0 status' for what is running, and '$0 help' for all the choices."
+      exit 1
+    fi
+  fi
+  case "$b" in
+    llama) TARGET_URL="http://$HOST:$PORT" ;;      # one model per server: no name needed
+    mlx)   TARGET_URL="$MLX_URL"; [[ -n "$TARGET_MODEL" ]] || TARGET_MODEL=$(mlx_model) ;;
+    ollama)
+      TARGET_URL="$OLLAMA_URL"
+      [[ -n "$TARGET_MODEL" ]] || TARGET_MODEL=$(ollama_loaded | head -1)
+      if [[ -z "$TARGET_MODEL" ]]; then
+        echo "Ollama has no model in memory. Load one:  $0 serve ollama <model>   (names: ollama list)"; exit 1
+      fi ;;
+    lmstudio)
+      TARGET_URL="$LMS_URL"
+      [[ -n "$TARGET_MODEL" ]] || TARGET_MODEL=$(lms_loaded | head -1)
+      if [[ -z "$TARGET_MODEL" ]] || ! lms_up; then
+        echo "LM Studio has no chat model being served. Load one:  $0 serve lmstudio <model>   (names: lms ls)"; exit 1
+      fi ;;
+  esac
+  echo ">> talking to: $b${TARGET_MODEL:+ ($TARGET_MODEL)} at $TARGET_URL" >&2
+}
+
+# True if the user gave chat.py its own --url (then we don't choose a backend for them).
+has_url_opt() { local a; for a in "$@"; do [[ $a == --url || $a == --url=* ]] && return 0; done; return 1; }
+
 cmd_chat() {
   # All chat.py options:  python3 ./chat.py --help
-  python3 "$SCRIPT_DIR/chat.py" --url "http://$HOST:$PORT" "$@"
   # Examples:
   #   ./llm.sh chat --temp 0.3 --system "You are a terse expert."
   #   ./llm.sh chat --no-think --max-tokens 512
+  #   ./llm.sh chat --system-file janey.txt    # system prompt from a text file (see "creative")
+  #   ./llm.sh chat --resume janey             # continue chat-janey.json, saved after every reply
+  #   ./llm.sh chat ollama phi4:14b            # Ollama loads the model itself if it has to
+  #   ./llm.sh chat --url http://127.0.0.1:8000 --model NAME     # any other server (vLLM...)
+  if has_url_opt "$@"; then
+    python3 "$SCRIPT_DIR/chat.py" "$@"; return
+  fi
+  pick_target chat "$@"; shift "$NSHIFT"
+  local m=(); [[ -n "$TARGET_MODEL" ]] && m=(--model "$TARGET_MODEL")
+  python3 "$SCRIPT_DIR/chat.py" --url "$TARGET_URL" "${m[@]}" "$@"
 }
 
 cmd_ask() {
-  python3 "$SCRIPT_DIR/chat.py" --url "http://$HOST:$PORT" --once "$*"
+  #   ./llm.sh ask "What is NVLink?"           # whichever backend has a model loaded
+  #   ./llm.sh ask ollama "What is NVLink?"    # a named backend (it must have a model loaded)
+  [[ $# -gt 0 ]] || { echo "usage: $0 ask \"your question\""; exit 1; }
+  pick_target ask "$@"; shift "$NSHIFT"
+  local m=(); [[ -n "$TARGET_MODEL" ]] && m=(--model "$TARGET_MODEL")
+  python3 "$SCRIPT_DIR/chat.py" --url "$TARGET_URL" "${m[@]}" --once "$*"
 }
 
 cmd_cli() {
   # llama-cli loads the model and chats directly, with no server and no client. The simplest way
   # to try a model, but you must restart it to change any setting.
   preset "${1:-small}" "${2:-}"
-  "$(find_bin llama-cli)" "${MODEL[@]}" -ngl all -c "$CTX" "${EXTRA[@]}" "${SAMPLE[@]}" \
+  local sys=()      # llama-cli (unlike llama-server) can read a system prompt file itself
+  [[ -n "$SYSTEM_FILE" && -f "$SCRIPT_DIR/$SYSTEM_FILE" ]] && sys=(-sysf "$SCRIPT_DIR/$SYSTEM_FILE")
+  "$(find_bin llama-cli)" "${MODEL[@]}" -ngl all -c "$CTX" "${EXTRA[@]}" "${SAMPLE[@]}" "${sys[@]}" \
       --show-timings
       # -sys "You are a helpful assistant."   # system prompt
       # -mli                                  # multi-line input, for pasting long text (see llama-cli --help)
@@ -394,10 +841,13 @@ cmd_quants() {
   local base; base=$(basename "$repo"); base=${base%-GGUF}; base=${base%-gguf}
   need_jq
   curl -s "https://huggingface.co/api/models/$repo/tree/main?recursive=true" | jq -r --arg base "$base" '
-    [ .[] | select(.path|endswith(".gguf")) | select(.path|test("mmproj|mtp-|dflash|MTP/")|not)
-      | {q: (.path | if test("/") then split("/")[0]
-                     else (sub("-0000[0-9]-of-.*";"") | sub("\\.gguf$";"")
-                           | if startswith($base + "-") then .[($base|length)+1:] else split("-")|last end) end),
+    [ .[] | select(.path|endswith(".gguf")) | select(.path|test("mmproj|mtp-|dflash|MTP/|patch")|not)
+      | (.path|split("/")) as $p                                    # folders, then the file name
+      | ($p|last | sub("-0000[0-9]-of-.*";"") | sub("\\.gguf$";"")) as $stem   # name without "-00001-of-00002.gguf"
+      | {q: (if ($p|length) > 1 and ($stem|ascii_downcase|endswith($p[-2]|ascii_downcase))
+               then $p[-2]                                          # a folder named after the quant
+             elif ($stem|startswith($base + "-")) then $stem[($base|length)+1:]
+             else ($stem|split("-")|last) end),
          s: .size} ]
     | group_by(.q) | map({q: .[0].q, gb: ((map(.s)|add)/1e9)}) | sort_by(.gb) | .[]
     | "\(.gb*10|floor/10) GB\t\(.q)"' | awk -F'\t' '{printf "%9s  %s\n",$1,$2}'
@@ -411,35 +861,230 @@ cmd_quants() {
 }
 
 cmd_status() {
-  if curl -sf "http://$HOST:$PORT/health" >/dev/null; then
-    echo "llama-server is UP at http://$HOST:$PORT"
-    curl -s "http://$HOST:$PORT/v1/models" | python3 -c 'import sys,json; [print("  model:", m["id"]) for m in json.load(sys.stdin)["data"]]'
-    curl -s "http://$HOST:$PORT/props" | python3 -c 'import sys,json; p=json.load(sys.stdin); print("  ctx per slot:", p.get("default_generation_settings",{}).get("n_ctx")); print("  slots:", p.get("total_slots"))' 2>/dev/null || true
+  local m lms
+  echo "BACKENDS (which tool has a model loaded)"
+  # --- llama.cpp
+  if llama_up; then
+    echo "  llama.cpp   UP at http://$HOST:$PORT"
+    curl -s -m 5 "http://$HOST:$PORT/v1/models" | python3 -c 'import sys,json; [print("                model:", m["id"]) for m in json.load(sys.stdin)["data"]]' 2>/dev/null || true
+    curl -s -m 5 "http://$HOST:$PORT/props" | python3 -c 'import sys,json; p=json.load(sys.stdin); print("                context per slot:", p.get("default_generation_settings",{}).get("n_ctx"), "  slots:", p.get("total_slots"))' 2>/dev/null || true
+  elif llama_starting; then
+    echo "  llama.cpp   STARTING on port $PORT: still downloading or loading its model (not ready to chat)"
   else
-    echo "No llama-server responding on port $PORT"
+    echo "  llama.cpp   not running                      start:  $0 serve [preset]"
   fi
+  # --- Ollama
+  if ! command -v ollama >/dev/null; then
+    echo "  Ollama      not installed"
+  elif ! ollama_up; then
+    echo "  Ollama      service not answering on port $OLLAMA_PORT"
+  elif [[ -z "$(ollama_loaded)" ]]; then
+    echo "  Ollama      service is up, no model loaded   load:   $0 serve ollama <model>"
+  else
+    echo "  Ollama      service is up, with in memory:"
+    ollama ps 2>/dev/null | sed 's/^/                /'
+  fi
+  # --- LM Studio
+  if ! lms=$(lms_bin); then
+    echo "  LM Studio   not installed"
+  else
+    m=$(lms_loaded | tr '\n' ' ')
+    if lms_up; then echo "  LM Studio   server UP at $LMS_URL, loaded: ${m:-no chat model}"
+    elif [[ -n "$m" ]]; then echo "  LM Studio   loaded: $m (its server is off: $0 serve lmstudio <model>)"
+    else echo "  LM Studio   server off, no model loaded      load:   $0 serve lmstudio <model>"; fi
+  fi
+  # --- Unsloth Studio (it loads models with its own private llama-server)
+  if studio_up; then
+    echo "  Studio      UP: open http://127.0.0.1:$STUDIO_PORT in a browser (its model shows there)"
+  else
+    echo "  Studio      not running                      start:  $0 studio [preset]"
+  fi
+  # --- MLX (Mac only)
+  if [[ $PLATFORM == mac ]]; then
+    if mlx_up; then echo "  MLX         UP at $MLX_URL   model: $(mlx_model)"
+    else echo "  MLX         not running                      start:  $0 serve mlx <hf-repo>"; fi
+  fi
+  m=$(detect_backend)
+  echo
+  if [[ -n "$m" ]]; then echo "'$0 chat' would talk to: $m"
+  else echo "'$0 chat' has nothing to talk to yet: load a model with '$0 serve ...' first."; fi
+  echo
+  echo "MEMORY"
   if [[ $PLATFORM == mac ]]; then
     local total limit
     total=$(( $(sysctl -n hw.memsize) / 1073741824 ))
     limit=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
-    echo "Mac: ${total} GB unified memory; GPU limit: $([[ $limit == 0 ]] && echo "macOS default (~75%)" || echo "$((limit/1024)) GB (raised)")"
-    memory_pressure 2>/dev/null | tail -1
+    echo "  Mac: ${total} GB unified memory; GPU limit: $([[ $limit == 0 ]] && echo "macOS default (~75%)" || echo "$((limit/1024)) GB (raised)")"
+    memory_pressure 2>/dev/null | tail -1 | sed 's/^/  /'
   else
-    nvidia-smi --query-gpu=index,name,memory.used,memory.total,utilization.gpu --format=csv
+    nvidia-smi --query-gpu=index,name,memory.used,memory.total,utilization.gpu --format=csv | sed 's/^/  /'
   fi
-  command -v ollama >/dev/null && { echo "Ollama models in memory:"; ollama ps 2>/dev/null | sed 's/^/  /'; }
   return 0
 }
 
-cmd_stop() { pkill -f "llama-server.*--port $PORT" && echo "stopped" || echo "nothing to stop"; }
+# "stop" unloads models so the GPU memory is free again. Each stop_* function returns
+# success only if it actually stopped something.
+stop_llama() {
+  pkill -f "llama-server.*--port $PORT" 2>/dev/null || return 1
+  echo "llama.cpp:  stopped llama-server on port $PORT"
+}
+stop_ollama() {      # unloads the models; the Ollama service itself keeps running (it is tiny)
+  local m did=1
+  for m in $(ollama_loaded); do
+    ollama stop "$m" >/dev/null 2>&1 && { echo "Ollama:     unloaded $m"; did=0; }
+  done
+  return $did
+}
+stop_lmstudio() {
+  local lms did=1
+  lms=$(lms_bin) || return 1
+  if [[ -n "$("$lms" ps --json 2>/dev/null | tr -d '[] \n')" ]]; then
+    "$lms" unload --all >/dev/null 2>&1 && { echo "LM Studio:  unloaded all models"; did=0; }
+  fi
+  if lms_up; then
+    "$lms" server stop >/dev/null 2>&1 && { echo "LM Studio:  stopped its server on port $LMS_PORT"; did=0; }
+  fi
+  return $did
+}
+stop_mlx() {
+  pkill -f "mlx_lm.server.*--port $MLX_PORT" 2>/dev/null || return 1
+  echo "MLX:        stopped mlx_lm.server on port $MLX_PORT"
+}
+
+stop_studio() {      # -INT is the same as pressing Ctrl-C in its window: Studio then also
+  # shuts down the llama-server it started and frees the GPU memory.
+  pkill -INT -f "unsloth studio.*-p $STUDIO_PORT" 2>/dev/null || return 1
+  echo "Studio:     stopping Unsloth Studio on port $STUDIO_PORT (it takes about 10 seconds to free the GPUs)"
+}
+
+cmd_stop() {
+  #   ./llm.sh stop             everything below
+  #   ./llm.sh stop ollama      just one backend: llama, ollama, lmstudio, mlx or studio
+  local any=1
+  case "${1:-all}" in
+    llama)    stop_llama    && any=0 ;;
+    ollama)   stop_ollama   && any=0 ;;
+    lmstudio) stop_lmstudio && any=0 ;;
+    mlx)      stop_mlx      && any=0 ;;
+    studio)   stop_studio   && any=0 ;;
+    all)
+      stop_llama    && any=0
+      stop_ollama   && any=0
+      stop_lmstudio && any=0
+      stop_mlx      && any=0
+      stop_studio   && any=0 ;;
+    *) echo "usage: $0 stop [llama|ollama|lmstudio|mlx|studio]     (no name = all of them)"; exit 1 ;;
+  esac
+  [[ $any == 0 ]] || echo "Nothing to stop."
+  return 0
+}
+
+# This machine's address on the local network (e.g. 192.168.1.100), for the --lan message.
+lan_ip() {
+  if [[ $PLATFORM == mac ]]; then ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true
+  else hostname -I 2>/dev/null | awk '{print $1}'; fi
+}
+
+# Says who can open Studio's page, because the address Studio prints is not the whole story.
+#   $1 = 1 when --lan was given   $2 = the address to open   $3 = " <preset>" or ""
+studio_reach_note() {
+  if [[ $1 == 1 ]]; then
+    echo "!! --lan: EVERY device on your network can reach $2 (Studio asks for its password)."
+    echo "   Studio's own messages below will say 0.0.0.0: use the address above instead."
+    echo "   Not encrypted. Never use --lan while confidential data is in use."
+  else
+    echo ">> That address works only in a browser ON THIS MACHINE. From another computer, either:"
+    echo "     a) tunnel:  ssh -L $STUDIO_PORT:localhost:$STUDIO_PORT you@this-machine    then open http://localhost:$STUDIO_PORT"
+    echo "     b) open it to your home network instead:  $0 studio$3 --lan"
+  fi
+}
 
 cmd_studio() {
-  # Unsloth Studio: web UI to download, chat with, and fine-tune models.
-  # It only listens on localhost here (safer). View it from your laptop with an SSH tunnel:
-  #     ssh -L 8888:localhost:8888 you@workstation      then open http://localhost:8888
-  unsloth studio -H 127.0.0.1 -p 8888
-  # unsloth studio -H 0.0.0.0 -p 8888      # what you ran before: open to the whole LAN
-  # unsloth studio --parallel 1            # one chat slot = the full context for you
+  # Unsloth Studio: a web page to chat with, download and fine-tune models.
+  #   ./llm.sh studio             Studio by itself: choose and load a model in the browser
+  #   ./llm.sh studio <preset>    Studio with a preset's model and settings already loaded
+  #   add --lan to either one     reachable from other devices on your network (see below)
+  #
+  # WHO CAN REACH IT. A server "listens" on an address, and that decides who can connect:
+  #   127.0.0.1  (the default here) = only programs on this same machine. A browser on your
+  #              laptop can NOT open it directly. It needs an SSH tunnel, which carries the
+  #              page to the laptop through your encrypted SSH login:
+  #                ssh -L 8888:localhost:8888 you@workstation    then open http://localhost:8888
+  #   0.0.0.0    (--lan) = every device on your network can open http://<this machine>:8888.
+  #              Convenient at home, and Studio still asks for its password. But the traffic
+  #              is not encrypted and anyone on the network can try the login page, so:
+  #              NEVER use --lan while confidential data (clinical notes) is in use.
+  local lan=0 pos=() a
+  for a in "$@"; do
+    case "$a" in --lan) lan=1 ;; *) pos+=("$a") ;; esac
+  done
+  set -- "${pos[@]}"                    # the arguments again, without --lan
+  local host=127.0.0.1 url="http://127.0.0.1:$STUDIO_PORT"
+  if [[ $lan == 1 ]]; then
+    host=0.0.0.0
+    a=$(lan_ip); [[ -n "$a" ]] || a="THIS-MACHINES-ADDRESS"
+    url="http://$a:$STUDIO_PORT"
+  fi
+  command -v unsloth >/dev/null || { echo "The 'unsloth' command wasn't found. See https://unsloth.ai for the installer."; exit 1; }
+  if studio_up; then
+    echo "Unsloth Studio is already running on port $STUDIO_PORT. Stop it first:  $0 stop studio"; exit 1
+  fi
+  warn_if_busy studio
+  if [[ -z "${1:-}" ]]; then
+    echo ">> Unsloth Studio, no model loaded yet: open $url and pick one there."
+    echo ">> To start it with a preset's model and settings instead:  $0 studio <preset>"
+    studio_reach_note "$lan" "$url" ""
+    echo
+    # --no-cloudflare: never open Studio's public internet link, even if its settings ask for one.
+    unsloth studio -H "$host" -p "$STUDIO_PORT" --no-cloudflare
+    # unsloth studio --parallel 1            # one chat slot = the full context for you
+    return
+  fi
+
+  # With a preset: "unsloth studio run" loads a model straight away. Studio starts its own
+  # llama-server underneath and hands it any option it doesn't know itself, so most of the
+  # preset's flags can be passed as they are. A few have a different name in Studio:
+  preset "$1" "${2:-}"
+  local all=("${EXTRA[@]}" "${SAMPLE[@]}") args=() i=0 a
+  while [[ $i -lt ${#all[@]} ]]; do
+    a="${all[$i]}"
+    case "$a" in
+      --temp)           args+=(--temperature) ;;          # Studio's name for --temp
+      --repeat-penalty) args+=(--repetition-penalty) ;;   # Studio's name for --repeat-penalty
+      --spec-type)                                        # speculative decoding: Studio's own switch
+        i=$((i+1))
+        case "${all[$i]}" in
+          draft-mtp) args+=(--speculative-type mtp) ;;
+          *)         args+=(--speculative-type "${all[$i]}") ;;
+        esac ;;
+      *)                args+=("$a") ;;                   # everything else goes through unchanged
+    esac
+    i=$((i+1))
+  done
+
+  echo ">> backend: Unsloth Studio   preset: $1"
+  echo ">> model:   ${MODEL[1]}   context: $CTX tokens"
+  echo ">> settings passed on: ${args[*]}"
+  echo ">> Studio adds speed-ups of its own (it switches on speculative decoding where the model"
+  echo "   supports it) and prints an API key for other programs; you don't need the key to chat."
+  if [[ -n "$SYSTEM_FILE" ]]; then
+    echo ">> This preset has a system prompt (its persona or standing instructions) in $SYSTEM_FILE."
+    echo "   Studio can't be handed that file: paste its text into the system prompt box of Studio's chat."
+  fi
+  echo ">> When it says 'Model loaded', open $url in a browser. Ctrl-C here stops it."
+  studio_reach_note "$lan" "$url" " $1"
+  echo ">> Studio's chat page has its own sampling controls (temperature and so on). If they show"
+  echo "   other values than the 'settings passed on' line above, set them to match."
+  echo
+  # "${MODEL[1]}" is "user/Repo-GGUF:QUANT" (or a file path), which Studio accepts as it is.
+  unsloth studio run --model "${MODEL[1]}" --context-length "$CTX" \
+      -H "$host" -p "$STUDIO_PORT" --no-cloudflare \
+      --disable-tools \
+      "${args[@]}"
+      # --no-cloudflare: never open Studio's public internet link, even if its settings ask for one.
+      # --disable-tools: Studio otherwise gives the model tools (such as web search), which adds
+      #   over a thousand tokens of instructions to every chat and could send text off this machine.
+      #   Remove the flag if you want them.
 }
 
 cmd_uchat() {
@@ -451,8 +1096,51 @@ cmd_uchat() {
   #   unsloth chat --help
 }
 
-cmd_presets() { sed -n '/^preset() {/,/^}/p' "$0" | grep -E '^  [a-z0-9-]+\)' | sed 's/)//'; }
+cmd_presets() {
+  # Reads the names and notes straight out of preset() above, then runs each preset to see
+  # which model and context size it sets. So a preset you add shows up here by itself.
+  local line name note
+  echo "PRESETS: a saved model + settings for llama.cpp (the llama-server backend)."
+  echo "  Start one:  $0 serve <name>        Quick chat with no server:  $0 cli <name>"
+  echo
+  printf '  %-13s %-54s %s\n' "NAME" "MODEL (Hugging Face repo:quant, or a file)" "CONTEXT"
+  sed -n '/^preset() {/,/^}/p' "$0" | grep -E '^  [a-z0-9-]+\)' | while IFS= read -r line; do
+    name=${line%%\)*}; name=${name// /}
+    note=""; case "$line" in *"#"*) note=${line#*# } ;; esac
+    (   # in a subshell, so one preset's settings can't leak into the next
+      preset "$name" "user/Repo-GGUF:QUANT" >/dev/null 2>&1 || true
+      mark=" "; [[ $name == "$DEFAULT_PRESET" ]] && mark="*"
+      printf '%s %-13s %-54s %s\n' "$mark" "$name" "${MODEL[1]}" "$CTX"
+      [[ -n "$note" ]] && printf '  %-13s %s\n' "" "$note"
+    )
+  done
+  echo
+  echo "  * = this machine's default (what a plain '$0 serve' loads)."
+  echo "  CONTEXT = how many tokens the model can see at once. [Linux] = too big for the Mac as written."
+  echo "  Add your own: copy a block in preset() inside llm.sh (README.md, section 1, step 5)."
+  echo
+  echo "OTHER BACKENDS keep their own model lists, so they take a model name, not a preset:"
+  echo "  $0 serve ollama <model>      Ollama              names:  ollama list"
+  echo "  $0 serve lmstudio <model>    LM Studio           names:  lms ls"
+  echo "  $0 serve mlx <hf-repo>       MLX (Mac only)      e.g. unsloth/Qwen4-35B-A3B-MLX-4bit"
+  echo "  $0 studio                    Unsloth Studio      web UI; pick the model in the browser"
+  echo "  $0 studio <preset>           Unsloth Studio      web UI with one of the presets above loaded"
+  echo "                                      (add --lan to open it from other devices on your network)"
+  echo "  $0 uchat [hf-model]          Unsloth chat        terminal chat, no server"
+  echo "  ('$0 models' lists what is downloaded in every store.)"
+  echo
+  echo "Whichever one you load, talk to it with:  $0 chat"
+}
 
+cmd_help() {
+  # Prints the comment block at the top of this file, without the leading "#".
+  sed -n '2,/^# ====/p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# The braces make bash read this whole block before running any of it, and the "exit" at the
+# end stops it reading further. Without that, saving a change to this file while a server is
+# running could make the running copy misbehave when the server stops.
+{
 case "${1:-help}" in
   serve)   shift; cmd_serve "$@" ;;
   chat)    shift; cmd_chat "$@" ;;
@@ -463,12 +1151,15 @@ case "${1:-help}" in
   find)    shift; cmd_find "$@" ;;
   quants)  shift; cmd_quants "$@" ;;
   status)  cmd_status ;;
-  stop)    cmd_stop ;;
-  studio)  cmd_studio ;;
+  stop)    shift; cmd_stop "$@" ;;
+  studio)  shift; cmd_studio "$@" ;;
   uchat)   shift; cmd_uchat "$@" ;;
   presets) cmd_presets ;;
-  *)       sed -n '2,45p' "$0" ;;
+  help|-h|--help) cmd_help ;;
+  *)       echo "Unknown command '$1'. The commands are:"; echo; cmd_help; exit 1 ;;
 esac
+exit 0
+}
 
 # =============================================================================
 #  WORKING OVER SSH (the workstation; on the Mac, just open two Terminal tabs)

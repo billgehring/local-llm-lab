@@ -2,7 +2,7 @@
 
 | File | What it is |
 |---|---|
-| `llm.sh` | Starts servers, chats, benchmarks, lists and finds models. Run `./llm.sh` with no arguments for the command list. Commented-out options are inside it. |
+| `llm.sh` | The one script for everything: loads a model with llama.cpp, Ollama, LM Studio, MLX or Unsloth, chats with it, benchmarks, lists and finds models. Run `./llm.sh` with no arguments for the command list. Commented-out options are inside it. |
 | `chat.py` | Terminal chat client. Works with **any** OpenAI-compatible server (llama-server, Ollama, LM Studio, vLLM...). |
 | `config.local.sh` | This machine's settings (model cache folder, default preset...). Copy it from `config.local.sh.example`. Not committed to git. |
 | `CLAUDE.md` | Notes for Claude Code (and humans) about the project's rules, including the privacy rules. |
@@ -14,6 +14,70 @@
 | MacBook Pro M2 Max | **96 GB unified** memory; the GPU may use ~72 GB by default (can be raised) | Apple Metal. See section 5. |
 
 The same scripts run on both machines: `llm.sh` detects which one it's on.
+
+---
+
+## 0. Quick start: the same three steps for every tool
+
+llama.cpp, Ollama, LM Studio and MLX all do the same job: they load a model into GPU memory
+and offer it at a local web address. `llm.sh` calls each of them a **backend**. You pick one
+when you load a model, and everything after that is the same:
+
+```bash
+./llm.sh serve ...     # 1. load a model with ONE backend (table below)
+./llm.sh chat          # 2. talk to it: it finds whichever backend has a model loaded
+./llm.sh stop          # 3. unload everything and free the GPU memory
+```
+
+| To load a model with... | Run | What you name | Returns to the prompt? |
+|---|---|---|---|
+| **llama.cpp** (most control, best speed stats) | `./llm.sh serve [preset]` | a preset from `./llm.sh presets`; none = this machine's default | No. It stays in the foreground, so chat from a second window. Ctrl-C stops it. |
+| **llama.cpp**, any Hugging Face GGUF | `./llm.sh serve hf user/Repo-GGUF:QUANT` | a repo and quant (section 1) | No, as above |
+| **Ollama** (easiest) | `./llm.sh serve ollama <model>` | a name from `ollama list` | Yes. Ollama runs as a background service. |
+| **LM Studio** | `./llm.sh serve lmstudio <model>` | a name from `lms ls` | Yes |
+| **MLX** (Mac only) | `./llm.sh serve mlx <hf-repo>` | an MLX repo on Hugging Face | No, like llama.cpp |
+| **Unsloth Studio** (web UI, fine-tuning) | `./llm.sh studio` | you pick the model in the browser | No. It has its own chat, so `./llm.sh chat` doesn't apply. |
+| **Unsloth Studio** with a preset | `./llm.sh studio <preset>` | a preset from `./llm.sh presets` | No, as above. The preset's model and settings are loaded for you. |
+
+**Presets belong to llama.cpp only.** A preset is a saved model plus its llama-server settings
+(context size, GPU options, sampling). Ollama and LM Studio keep their own model lists and
+settings, so they take a model name instead. `./llm.sh presets` shows each preset's model
+and context size, and repeats the table above in short form.
+
+Useful at any time:
+
+```bash
+./llm.sh status          # what each backend has loaded, and GPU memory
+./llm.sh chat ollama     # name the backend yourself (llama, ollama, lmstudio, mlx)
+./llm.sh ask "question"  # one question, one answer
+./llm.sh stop ollama     # unload just one backend
+./llm.sh models          # every model on disk, in all three stores
+```
+
+Load one big model at a time. `serve` warns you when another backend already holds one.
+
+**Prefer a browser to the terminal?** Two choices, both reached at `127.0.0.1` (from another
+computer: through an SSH tunnel, see the bottom of `llm.sh`):
+
+- `./llm.sh serve <preset>`, then open `http://127.0.0.1:8080`. This is llama-server's own
+  chat page. It uses the preset's settings by itself.
+- `./llm.sh studio <preset>`, then open `http://127.0.0.1:8888`. Unsloth Studio loads the
+  preset's model and is given its settings. Studio's tools (such as web search) are switched
+  off in this mode, so nothing typed into the chat is sent off the machine by a tool.
+
+**Why `http://192.168.1.100:8888` doesn't open by default.** `llm.sh` starts every server on
+`127.0.0.1`, an address that only programs on the same machine can reach. From another
+computer you have two choices:
+
+- An SSH tunnel (works for any of the pages, and is encrypted):
+  `ssh -L 8888:localhost:8888 you@workstation`, then open `http://localhost:8888` on the laptop.
+- For Unsloth Studio only, `./llm.sh studio <preset> --lan` listens on the whole local network
+  (the same as `unsloth studio -H 0.0.0.0`), so `http://<workstation address>:8888` opens from
+  any device. Studio still asks for its password, but the traffic is not encrypted. Fine for
+  experiments at home; never use it while confidential data is in use (section 6).
+
+A preset's system prompt file (`SYSTEM_FILE`) is not loaded by either page: paste its text into
+the page's system prompt box.
 
 ---
 
@@ -71,8 +135,18 @@ smarter per GB.
 ./llm.sh chat                    # in a second pane
 ```
 The text after `:` is matched against the file names, so use the quant name exactly as
-`llm.sh quants` prints it. The first run downloads the files (shown in the server
-window), and later runs load them from the cache.
+`llm.sh quants` prints it. Without `:QUANT`, llama.cpp takes `Q4_K_M` if the repo has one.
+
+What you will see in the server window:
+1. **Download** (first run only). llama-server prints nothing while it downloads, so `llm.sh`
+   reports it every 10 seconds: `>> downloading: 16.1 GB of 23.7 GB (68%), 89 MB/s, about 1 min left`.
+   Public models need no account and no API key. Later runs load from the cache.
+2. **Load** into GPU memory, up to a minute or two for a big model.
+3. `>> READY`. Now run `./llm.sh chat` in the second pane.
+
+Until then `./llm.sh status` says `STARTING`, and `./llm.sh chat` tells you to wait.
+The line `security: no API key is set` in the server's output is about llama-server's own
+address, not Hugging Face. It is fine here because only this machine can connect.
 
 ### Step 4: Set the recommended sampling settings
 Every model card (the repo's front page on Hugging Face) lists recommended settings,
@@ -90,6 +164,33 @@ Copy a block in `preset()` in `llm.sh` and edit it:
     ;;
 ```
 Then run `./llm.sh serve mymodel`.
+
+**A preset with a persona or standing instructions (a "system prompt").** Put the text in a
+plain file next to `llm.sh` and add `SYSTEM_FILE=myprompt.txt` to the preset (see the
+`creative` preset). llama-server has no option to load such a file, so the chat sends it:
+`./llm.sh chat --system-file myprompt.txt`. `serve` prints that exact command when the model
+is ready. `./llm.sh cli mymodel` loads the file by itself.
+
+**Picking a chat up again later.** The model remembers nothing between turns: a "chat" is the
+list of messages, which the client sends again in full every time. Keeping a chat therefore
+means writing that list to a file, and `chat.py` does it for you once the chat has a name:
+```bash
+./llm.sh chat --resume janey     # continue chat-janey.json; the first time, this starts it
+./llm.sh chat --resume           # continue whichever saved chat you used last
+./llm.sh chat --resume janey --system-file janey.txt   # same history, edited system prompt
+```
+The file is written again after every reply, so closing the window loses nothing. When you
+come back it shows the last exchange, then carries on. Inside the chat: `/save NAME` gives the
+current chat a name (and saves it from then on), `/load NAME` switches to another one,
+`/chats` lists them, and `/reset` starts an unsaved new conversation without touching the file.
+- **Names.** `janey` means `chat-janey.json`. `/save` with no name uses
+  `chat-<date>-<time>.json`. A name ending in `.json` or containing a folder is used as typed.
+- **Where.** In the folder you run the command from, so run it from the same place each time.
+  The files are readable only by you and are git-ignored (`chat-*.json`).
+- **What is kept.** The system prompt, every turn, and the sampling settings you changed.
+- **The limit.** A resumed chat keeps growing, and the whole of it must fit in the model's
+  context (`CTX` in the preset). When it no longer fits, the server reports an error; a long
+  chat then needs older turns summarized or dropped, which `chat.py` does not do yet.
 
 ### Special cases
 - **Gated models** (you must click "agree" on the website first: some Llama, Gemma and
@@ -162,37 +263,50 @@ Almost every local LLM server works the same way:
 1. It **loads a model** onto the GPUs.
 2. It **serves an OpenAI-compatible API** at `http://127.0.0.1:<port>/v1`.
 
-So `chat.py` (and any OpenAI-compatible app on your laptop) works with all of them. Only the URL changes:
+So `chat.py` (and any OpenAI-compatible app on your laptop) works with all of them. Only the
+URL and the model name change, and `./llm.sh chat` fills those in for the backends it knows
+(section 0). For any other server, give them yourself:
 
 ```bash
-python3 ./chat.py --url http://127.0.0.1:PORT [--model NAME]
-# or through llm.sh:
 ./llm.sh chat --url http://127.0.0.1:PORT --model NAME
+# which is the same as:
+python3 ./chat.py --url http://127.0.0.1:PORT --model NAME
 ```
 Inside the chat, `/model` lists what the server offers and `/model NAME` switches.
+
+When several backends have a model loaded, `./llm.sh chat` picks the first of llama.cpp,
+MLX, Ollama, LM Studio, and prints which one it chose. Name one to override:
+`./llm.sh chat ollama`.
 
 | Server | Port | Model format | Start / get models | Notes |
 |---|---|---|---|---|
 | **llama-server** (llama.cpp) | 8080 (set in `llm.sh`) | GGUF | `./llm.sh serve ...` | Most control; full speed stats in `chat.py`. |
-| **Ollama** | 11434 | Ollama library, or any HF GGUF | already running as a system service. `ollama pull qwen3.8`, `ollama run hf.co/unsloth/REPO-GGUF:UD-Q4_K_XL` | Easiest; loads models on demand. `chat.py` tested with it. |
-| **LM Studio** (`lms`) | 1234 | GGUF (+ MLX on Macs) | `lms get <name>`, `lms load <name> -c 32768 --gpu max`, `lms server start` | `lms` is at `~/.lmstudio/bin/lms`. |
-| **Unsloth Studio** | 8888 | GGUF + HF | `./llm.sh studio`, then use the browser through an SSH tunnel | Runs llama-server underneath. Also does fine-tuning. Terminal chat: `./llm.sh uchat`. |
+| **Ollama** | 11434 | Ollama library, or any HF GGUF | `./llm.sh serve ollama <model>`. Get models with `ollama pull qwen3.8` or `ollama pull hf.co/unsloth/REPO-GGUF:UD-Q4_K_XL` | Easiest. Already running as a system service, and it chooses the context size and GPU split itself (`./llm.sh status` shows them). |
+| **LM Studio** (`lms`) | 1234 | GGUF (+ MLX on Macs) | `./llm.sh serve lmstudio <model>`. Get models with `lms get <name>` | `lms` is at `~/.lmstudio/bin/lms`. Set the context length with `LMS_CTX` in `config.local.sh`. |
+| **mlx-lm** (Mac only) | 8081 (set in `llm.sh`) | MLX | `./llm.sh serve mlx <hf-repo>` | See section 5. |
+| **Unsloth Studio** | 8888 | GGUF + HF | `./llm.sh studio [preset]`, then use the browser through an SSH tunnel | Runs its own llama-server underneath. Also does fine-tuning. Terminal chat: `./llm.sh uchat`. |
 | **vLLM** / **SGLang** | 8000 / 30000 | safetensors (original HF repos), AWQ, GPTQ | `pip install vllm` (in a venv), `vllm serve Qwen/REPO --tensor-parallel-size 2` | For many simultaneous users and high throughput. Not installed. **Turing caveats:** no BF16/FP8 in hardware, so use `--dtype half`, and check that the current release still supports compute capability 7.5 before installing. |
 
 **Try the same model in Ollama** (handy for comparisons):
 ```bash
-ollama run hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL     # downloads into Ollama's store
-./llm.sh chat --url http://127.0.0.1:11434 --model hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL
+ollama pull hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL    # downloads into Ollama's store
+./llm.sh serve ollama hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL
+./llm.sh chat
 ```
 
 ### ⚠️ Only one server should hold a big model at a time
 Every server reserves GPU memory for its model. With llama-server holding 60+ GB, an
 Ollama model that loads will be squeezed or fall back to the CPU (or the reverse).
-- See who is using the GPUs: `nvidia-smi` (or `./llm.sh status`)
-- Ollama: `ollama ps` lists loaded models; `ollama stop NAME` unloads one. It unloads
-  idle models after 5 minutes by itself.
-- LM Studio: `lms ps`, `lms unload --all`
-- llama-server: `./llm.sh stop`
+- See who is using the GPUs: `./llm.sh status` (every backend, plus `nvidia-smi`'s numbers)
+- Free everything: `./llm.sh stop`. One backend only: `./llm.sh stop llama`, `stop ollama`,
+  `stop lmstudio`, `stop mlx` or `stop studio`.
+- What `stop` does underneath: it ends the llama-server (or mlx_lm.server) process; for
+  Ollama it runs `ollama stop NAME` for each loaded model and leaves the service running;
+  for LM Studio it runs `lms unload --all` and `lms server stop`.
+- Ollama also unloads an idle model by itself: after 30 minutes when loaded with
+  `./llm.sh serve ollama` (`OLLAMA_KEEP_ALIVE` in `config.local.sh`), otherwise after 5.
+- Unsloth Studio: `./llm.sh stop studio` (or plain `stop`) does the same as Ctrl-C in its
+  window. It needs about 10 seconds to unload its model.
 - To run two models side by side, give each its own GPU:
   `CUDA_VISIBLE_DEVICES=1 ./llm.sh serve small` (change `PORT` too).
 
@@ -263,10 +377,10 @@ Besides GGUF, many models come in **MLX** format (repos named `...-MLX-4bit`, e.
 `unsloth/Qwen4-35B-A3B-MLX-4bit`). Ways to run them, all OpenAI-compatible, so `chat.py` works:
 - **LM Studio**: choose an MLX version when downloading. Server on port 1234.
 - **Unsloth**: `unsloth chat unsloth/Qwen4-35B-A3B-MLX-4bit`, or Unsloth Studio.
-- **mlx-lm** (Apple's tool): `pip install mlx-lm` in a virtual environment, then
-  `mlx_lm.server --model unsloth/Qwen4-35B-A3B-MLX-4bit --port 8081`, then
-  `./llm.sh chat --url http://127.0.0.1:8081`.
-  Use port 8081 because its default (8080) clashes with llama-server.
+- **mlx-lm** (Apple's tool): `pip install mlx-lm` in a virtual environment, activate it, then
+  `./llm.sh serve mlx unsloth/Qwen4-35B-A3B-MLX-4bit` and, in a second window, `./llm.sh chat`.
+  Underneath that runs `mlx_lm.server --model ... --host 127.0.0.1 --port 8081`. The port is
+  8081 because mlx-lm's default (8080) clashes with llama-server.
 Compare the same model as GGUF (llama.cpp) and MLX on the Mac; the faster one varies by model.
 
 ### Using the workstation's models from the Mac

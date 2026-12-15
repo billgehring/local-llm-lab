@@ -4,7 +4,10 @@ chat.py: a small terminal chat client for llama-server (OpenAI-compatible API).
 
   python3 ./chat.py                     # chat with the server on 127.0.0.1:8080
   python3 ./chat.py --temp 0.3 --system "Be concise."
+  python3 ./chat.py --system-file persona.txt      # a longer system prompt, kept in a text file
   python3 ./chat.py --once "What is NVLink?"
+  python3 ./chat.py --resume janey      # continue chat-janey.json (or start it), saved as you go
+  python3 ./chat.py --resume            # continue the most recently used saved chat
 
 Works with any OpenAI-compatible server; pick it with --url (and --model):
   llama-server   --url http://127.0.0.1:8080        (default)
@@ -20,13 +23,14 @@ Sampling settings change instantly, with no model reload.
 After each reply it prints speed: prompt tok/s, generation tok/s, and the
 speculative-decoding acceptance rate (when speculative decoding is on).
 """
-import argparse, json, sys, time
+import argparse, glob, json, os, sys, time
 import urllib.request, urllib.error   # standard library only, so it runs on any Python 3.8+
 
 try:
     import readline  # noqa: F401  (arrow keys and history in input())
+    HAVE_READLINE = True
 except ImportError:
-    pass
+    HAVE_READLINE = False
 
 DIM, BOLD, CYAN, YEL, RST = "\033[2m", "\033[1m", "\033[36m", "\033[33m", "\033[0m"
 
@@ -42,12 +46,16 @@ HELP = f"""{BOLD}Commands{RST}
   /think on|off    turn the model's thinking on or off (reasoning models)
   /showthink on|off  show or hide the thinking text
   /sys <text>      set the system prompt (clears the history)
-  /reset           clear the conversation
+  /reset           clear the conversation (a saved chat's file is left as it was)
   /retry           regenerate the last answer (e.g. after changing /temp)
   /settings        show the current settings
   /info            what the server has loaded
   /model [NAME]    list the server's models, or switch to NAME (servers that host several)
-  /save file.json  save the conversation
+  /save [NAME]     save the conversation, and keep saving it after every reply.
+                   NAME janey = chat-janey.json; no NAME = chat-<date>-<time>.json
+                   (/save! NAME replaces a different chat that already has that name)
+  /load NAME       continue a saved conversation (and keep saving to it)
+  /chats           list the saved chats in this folder, newest first
   /quit            exit (Ctrl-D works too)
   Paste multi-line text: start with \"\"\" on its own line and end with \"\"\" on its own line.
 """
@@ -58,6 +66,7 @@ def parse():
     ap.add_argument("--url", default="http://127.0.0.1:8080", help="server base URL (no /v1)")
     ap.add_argument("--model", default=None, help="model name (default: first one the server lists)")
     ap.add_argument("--system", default=None, help="system prompt")
+    ap.add_argument("--system-file", metavar="FILE", help="read the system prompt from a text file")
     ap.add_argument("--temp", type=float)
     ap.add_argument("--top-p", type=float)
     ap.add_argument("--top-k", type=int)
@@ -67,6 +76,9 @@ def parse():
     ap.add_argument("--no-think", action="store_true", help="disable thinking")
     ap.add_argument("--hide-think", action="store_true", help="don't print the thinking text")
     ap.add_argument("--once", metavar="PROMPT", help="ask one question and exit")
+    ap.add_argument("--resume", nargs="?", const="", metavar="NAME",
+                    help="continue a saved chat and save it after every reply. NAME 'janey' means "
+                         "chat-janey.json (started if it doesn't exist); no NAME = the most recent one")
     ap.add_argument("--api-key", default="none")
     return ap.parse_args()
 
@@ -84,6 +96,21 @@ def get_json(url, headers):
         return json.load(r)
 
 
+def chat_file(name):
+    """The file name for a saved chat. A bare name like 'janey' becomes 'chat-janey.json': that
+    pattern is in .gitignore, so a saved chat can't be committed by accident. A name with a
+    folder in it, or one ending in .json, is used exactly as typed."""
+    name = os.path.expanduser(name)
+    if os.sep in name or name.endswith(".json"):
+        return name
+    return f"chat-{name}.json"
+
+
+def saved_chats():
+    """The saved chats in the current folder, most recently used first."""
+    return sorted(glob.glob("chat-*.json"), key=os.path.getmtime, reverse=True)
+
+
 class Chat:
     def __init__(self, a):
         self.url = a.url.rstrip("/")
@@ -98,10 +125,103 @@ class Chat:
                        "max_tokens": a.max_tokens, "seed": None}
         self.think = None if not a.no_think else False   # None = model default
         self.show_think = not a.hide_think
+        # The model itself remembers nothing: a "chat" is this list of messages, sent again in
+        # full on every turn. So keeping a chat is just writing the list to a file. Once a chat
+        # has a file (--resume, /save or /load), it is written again after every reply.
+        self.file = None
+        self.resume_name = a.resume      # None = --resume wasn't given; "" = given without a name
         self.reset()
 
     def reset(self):
         self.messages = [{"role": "system", "content": self.system}] if self.system else []
+
+    def new_chat(self):
+        """Clear the history. A chat file that already exists is let go of, not emptied: the new
+        conversation has no file until you /save it, so /reset can never wipe a saved chat."""
+        if self.file and os.path.isfile(self.file):
+            print(f"{DIM}{self.file} is kept as it was; the new conversation isn't saved until you /save it{RST}")
+            self.file = None
+        self.reset()
+
+    def save(self, fn=None):
+        """Write the chat to its file. It is written under a temporary name and then renamed, so
+        stopping the program in the middle of a save can't leave a half-written chat behind."""
+        fn = fn or self.file
+        data = {"model": self.model, "params": self.params, "messages": self.messages}
+        tmp = fn + ".tmp"
+        # 0o600 = readable by you only: a chat holds whatever was typed into it
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, fn)
+        self.file = fn
+
+    def autosave(self):
+        if self.file:
+            try:
+                self.save()
+            except OSError as e:
+                print(f"{YEL}Couldn't save {self.file}: {e}{RST}")
+
+    def load(self, fn, system=None):
+        """Continue the chat saved in fn. `system` (from --system or --system-file) replaces the
+        saved system prompt: that is how you edit a persona and keep the history."""
+        with open(fn, encoding="utf-8") as f:
+            data = json.load(f)
+        msgs = data.get("messages") if isinstance(data, dict) else None
+        if not isinstance(msgs, list) or not all(
+                isinstance(m, dict) and "role" in m and "content" in m for m in msgs):
+            raise ValueError("this isn't a chat saved by /save")
+        saved_sys = msgs[0]["content"] if msgs and msgs[0]["role"] == "system" else None
+        self.system = system if system is not None else saved_sys
+        self.reset()
+        self.messages += msgs[1:] if saved_sys is not None else msgs
+        for k, v in (data.get("params") or {}).items():
+            if k in self.params and self.params[k] is None:   # settings you gave yourself win
+                self.params[k] = v
+        self.file = fn
+        turns = sum(m["role"] == "user" for m in self.messages)
+        print(f"{CYAN}resumed:{RST} {fn}  ({turns} turns; saved after every reply)")
+        if system is not None and saved_sys is not None and system != saved_sys:
+            print(f"{DIM}(its system prompt was replaced by the one you gave on the command line){RST}")
+        was = data.get("model")
+        if was and self.model and was != self.model:
+            print(f"{DIM}(saved while talking to {was}; now {self.model}){RST}")
+        self.show_tail()
+
+    def show_tail(self, n=2, limit=700):
+        """Print the end of the conversation, so you can see where you left off."""
+        for m in [m for m in self.messages if m["role"] != "system"][-n:]:
+            who = f"{BOLD}{CYAN}you>{RST}" if m["role"] == "user" else f"{BOLD}model>{RST}"
+            text = m["content"] if isinstance(m["content"], str) else "[not text]"
+            if len(text) > limit:
+                text = "... " + text[-limit:]
+            print(f"{who} {text}")
+
+    def start_resume(self):
+        """--resume [NAME]: continue chat NAME, or with no NAME the most recently used chat.
+        A NAME that doesn't exist yet starts a new chat that is saved under that name."""
+        if self.resume_name:
+            fn = chat_file(self.resume_name)
+        else:
+            found = saved_chats()
+            fn = found[0] if found else chat_file(time.strftime("%Y%m%d-%H%M%S"))
+        if os.path.isfile(fn):
+            try:
+                self.load(fn, self.system)
+            except (OSError, ValueError) as e:
+                sys.exit(f"Can't resume {fn}: {e}")
+        else:
+            self.file = fn
+            print(f"{CYAN}new chat:{RST} {fn}  (saved after every reply)")
+
+    def chats(self):
+        found = saved_chats()
+        if not found:
+            print("no saved chats (chat-*.json) in this folder")
+        for fn in found:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(fn)))
+            print(("* " if fn == self.file else "  ") + f"{when}  {fn}")
 
     def info(self):
         try:
@@ -229,15 +349,16 @@ class Chat:
         elif cmd == "showthink":
             self.show_think = arg != "off"
         elif cmd == "sys":
-            self.system = arg or None; self.reset(); print("system prompt set; history cleared")
+            self.system = arg or None; self.new_chat(); print("system prompt set; history cleared")
         elif cmd == "reset":
-            self.reset(); print("conversation cleared")
+            self.new_chat(); print("conversation cleared")
         elif cmd == "retry":
             if self.messages and self.messages[-1]["role"] == "assistant":
                 self.messages.pop()
                 reply = self.send()
                 if reply is not None:
                     self.messages.append({"role": "assistant", "content": reply})
+                    self.autosave()
         elif cmd == "settings":
             self.settings()
         elif cmd == "info":
@@ -247,17 +368,43 @@ class Chat:
                 self.model = arg; print(f"model = {arg}")
             else:
                 self.models()
-        elif cmd == "save":
-            fn = arg or f"chat-{time.strftime('%Y%m%d-%H%M%S')}.json"
-            json.dump({"params": self.params, "messages": self.messages}, open(fn, "w"), indent=2)
-            print(f"saved {fn}")
+        elif cmd in ("save", "save!"):
+            # No name: the chat's own file if it has one, else a new one named by date and time.
+            fn = chat_file(arg) if arg else (self.file or chat_file(time.strftime("%Y%m%d-%H%M%S")))
+            if os.path.exists(fn) and fn != self.file and cmd == "save":
+                print(f"{YEL}{fn} already holds another chat.{RST} /load {arg} continues it; "
+                      f"/save! {arg} replaces it with this one.")
+                return
+            try:
+                self.save(fn); print(f"saved {fn}  (and again after every reply from now on)")
+            except OSError as e:
+                print(f"{YEL}Couldn't save {fn}: {e}{RST}")
+        elif cmd == "load":
+            if not arg:
+                print("usage: /load NAME    Saved chats here:"); self.chats(); return
+            if not os.path.isfile(chat_file(arg)):
+                print(f"There is no {chat_file(arg)} in this folder. /chats lists the saved chats."); return
+            try:
+                self.load(chat_file(arg))
+            except (OSError, ValueError) as e:
+                print(f"{YEL}Can't load {chat_file(arg)}: {e}{RST}")
+        elif cmd == "chats":
+            self.chats()
         elif cmd in ("quit", "exit", "q"):
             sys.exit(0)
         else:
             print(HELP)
 
     def read_input(self):
-        line = input(f"{BOLD}{CYAN}you> {RST}")
+        # readline has to know how wide the prompt is on screen to wrap a long line correctly.
+        # Colour codes take up no space, but readline counts them as characters unless they sit
+        # between \001 and \002 ("ignore from here" / "to here"). Without the markers it wraps at
+        # the wrong column and a long line overwrites itself instead of moving to the next row.
+        if HAVE_READLINE:
+            prompt = f"\001{BOLD}{CYAN}\002you> \001{RST}\002"
+        else:
+            prompt = f"{BOLD}{CYAN}you> {RST}"
+        line = input(prompt)
         if line.strip() == '"""':
             buf = []
             while True:
@@ -271,6 +418,8 @@ class Chat:
     def loop(self):
         if not self.info():
             return
+        if self.resume_name is not None:
+            self.start_resume()
         print(f"{DIM}Type /help for commands. Ctrl-C stops a reply, Ctrl-D quits.{RST}\n")
         while True:
             try:
@@ -288,10 +437,23 @@ class Chat:
                 self.messages.pop()
             else:
                 self.messages.append({"role": "assistant", "content": reply})
+                self.autosave()
+
+
+def read_system_file(name):
+    """The system prompt from a text file. A bare name is looked for in the current folder
+    first, then next to this script (so 'janey.txt' works from anywhere)."""
+    for path in (name, os.path.join(os.path.dirname(os.path.abspath(__file__)), name)):
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                return f.read().strip()
+    sys.exit(f"Can't find the system prompt file '{name}'. Create it (plain text), or check the name.")
 
 
 if __name__ == "__main__":
     a = parse()
+    if a.system_file:
+        a.system = read_system_file(a.system_file)
     c = Chat(a)
     if a.once:
         if not c.info():
