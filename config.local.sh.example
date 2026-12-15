@@ -23,4 +23,8 @@
 # MLX_PORT=8081           # mlx_lm.server (Mac only)
 # STUDIO_PORT=8888        # Unsloth Studio's web page
 
+# SillyTavern (a chat page in the browser: "./llm.sh tavern")
+# TAVERN_DIR=$HOME/SillyTavern    # the folder SillyTavern was cloned into
+# TAVERN_PORT=8000
+
 # HF_TOKEN=hf_xxx      # only for gated models. Keep tokens out of git.

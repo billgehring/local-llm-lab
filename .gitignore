@@ -14,5 +14,3 @@ phi/
 *.safetensors
 __pycache__/
 .DS_Store
-
-rp.txt

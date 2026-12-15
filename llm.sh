@@ -34,13 +34,16 @@
 #     ./llm.sh chat --resume [name]     continue a saved chat (chat-<name>.json; no name = the
 #                                       last one used). It is saved again after every reply
 #     ./llm.sh ask "question"           one question, one answer, then exit
+#     ./llm.sh tavern                   SillyTavern: a chat page in the browser with characters,
+#                                       saved chats and memory. It talks to whichever backend has
+#                                       a model loaded, and tells you the address to give it
 #     a browser at http://127.0.0.1:8080   llama.cpp only: llama-server's own chat page. It uses
 #                                       the preset's settings (SSH tunnel: bottom of this file)
 #
 #  STEP 3: LOOK AROUND, CLEAN UP
 #     ./llm.sh status                   what is running or loaded in each backend; GPU memory
 #     ./llm.sh stop [backend]           unload models and free the GPUs (no name = all backends,
-#                                       Unsloth Studio included)
+#                                       Unsloth Studio included). "stop tavern" stops SillyTavern
 #     ./llm.sh presets                  the llama.cpp presets: name, model, context size, notes
 #     ./llm.sh models                   every model on disk, in all three stores, with sizes
 #     ./llm.sh find <words>             search Hugging Face for GGUF models
@@ -95,6 +98,8 @@ LMS_PORT=1234           # LM Studio's standard port
 LMS_CTX=""              # LM Studio context length in tokens; empty = LM Studio's own default
 MLX_PORT=8081           # mlx_lm.server (Mac). Its own default, 8080, would clash with llama-server.
 STUDIO_PORT=8888        # Unsloth Studio's web page
+TAVERN_PORT=8000        # SillyTavern's web page (its standard port)
+TAVERN_DIR="$HOME/SillyTavern"   # where SillyTavern was cloned (the folder with server.js)
 
 if [[ $PLATFORM == mac ]]; then
   DEFAULT_PRESET=qwen4-q4      # the 62 GB Q8 needs the GPU memory limit raised (see README)
@@ -126,6 +131,10 @@ find_bin() {
 OLLAMA_URL="http://127.0.0.1:$OLLAMA_PORT"
 LMS_URL="http://127.0.0.1:$LMS_PORT"
 MLX_URL="http://127.0.0.1:$MLX_PORT"
+
+# SillyTavern is a FRONT END, not a backend: it loads no model and uses no GPU memory. Its
+# /version page names it, which tells it apart from anything else that might be on that port.
+tavern_up() { curl -sf -m 2 "http://127.0.0.1:$TAVERN_PORT/version" 2>/dev/null | grep -q SillyTavern; }
 
 is_backend() { case "${1:-}" in llama|ollama|lmstudio|mlx) return 0 ;; esac; return 1; }
 
@@ -904,6 +913,13 @@ cmd_status() {
     if mlx_up; then echo "  MLX         UP at $MLX_URL   model: $(mlx_model)"
     else echo "  MLX         not running                      start:  $0 serve mlx <hf-repo>"; fi
   fi
+  # --- SillyTavern (a front end: listed only when it is installed)
+  if [[ -f "$TAVERN_DIR/server.js" ]] || tavern_up; then
+    echo
+    echo "FRONT END (a chat page that uses one of the backends above; it holds no model itself)"
+    if tavern_up; then echo "  SillyTavern UP: open http://127.0.0.1:$TAVERN_PORT in a browser"
+    else echo "  SillyTavern not running                      start:  $0 tavern"; fi
+  fi
   m=$(detect_backend)
   echo
   if [[ -n "$m" ]]; then echo "'$0 chat' would talk to: $m"
@@ -957,9 +973,21 @@ stop_studio() {      # -INT is the same as pressing Ctrl-C in its window: Studio
   echo "Studio:     stopping Unsloth Studio on port $STUDIO_PORT (it takes about 10 seconds to free the GPUs)"
 }
 
+stop_tavern() {      # matches only a SillyTavern started by "llm.sh tavern" (it passes --port)
+  if pkill -INT -f "server.js --port $TAVERN_PORT" 2>/dev/null; then
+    echo "SillyTavern: stopped (port $TAVERN_PORT)"
+  elif tavern_up; then
+    echo "SillyTavern is running, but it wasn't started by '$0 tavern': press Ctrl-C in its own window."
+  else
+    return 1
+  fi
+}
+
 cmd_stop() {
-  #   ./llm.sh stop             everything below
+  #   ./llm.sh stop             everything that holds a model (the list below)
   #   ./llm.sh stop ollama      just one backend: llama, ollama, lmstudio, mlx or studio
+  #   ./llm.sh stop tavern      SillyTavern. Plain "stop" leaves it running: it uses no GPU
+  #                             memory, and its page simply reconnects when a model is back.
   local any=1
   case "${1:-all}" in
     llama)    stop_llama    && any=0 ;;
@@ -967,13 +995,14 @@ cmd_stop() {
     lmstudio) stop_lmstudio && any=0 ;;
     mlx)      stop_mlx      && any=0 ;;
     studio)   stop_studio   && any=0 ;;
+    tavern)   stop_tavern   && any=0 ;;
     all)
       stop_llama    && any=0
       stop_ollama   && any=0
       stop_lmstudio && any=0
       stop_mlx      && any=0
       stop_studio   && any=0 ;;
-    *) echo "usage: $0 stop [llama|ollama|lmstudio|mlx|studio]     (no name = all of them)"; exit 1 ;;
+    *) echo "usage: $0 stop [llama|ollama|lmstudio|mlx|studio|tavern]     (no name = everything holding a model)"; exit 1 ;;
   esac
   [[ $any == 0 ]] || echo "Nothing to stop."
   return 0
@@ -1087,6 +1116,85 @@ cmd_studio() {
       #   Remove the flag if you want them.
 }
 
+# What to type into SillyTavern so that it talks to the backend that has a model loaded.
+tavern_connect_note() {
+  local b url ctx=""
+  b=$(detect_backend)
+  case "$b" in
+    ollama)   url="$OLLAMA_URL/v1" ;;
+    lmstudio) url="$LMS_URL/v1" ;;
+    mlx)      url="$MLX_URL/v1" ;;
+    *)        url="http://$HOST:$PORT/v1" ;;     # llama.cpp, also the one to expect when nothing is up
+  esac
+  if [[ -n "$b" ]]; then
+    echo ">> A model is loaded in: $b"
+  else
+    echo ">> No model is loaded yet. Load one in another window ($0 serve); llama.cpp will then be at the address below."
+  fi
+  echo ">> CONNECT IT (only once: SillyTavern remembers). On its page, click the plug icon at the top, then:"
+  echo "     API:                         Chat Completion"
+  echo "     Chat Completion Source:      Custom (OpenAI-compatible)"
+  echo "     Custom Endpoint (Base URL):  $url"
+  echo "     API key: leave it empty. Click Connect; the model's name then appears under 'Available Models'."
+  echo "   That address is used by SillyTavern's own program on THIS machine, not by your browser, so it"
+  echo "   stays the same when you open the page from a laptop through a tunnel."
+  echo ">> SillyTavern replaces three things that llm.sh and chat.py otherwise handle:"
+  echo "     * Sampling (temperature, top-p...): it sends its own values with every message, so the"
+  echo "       preset's values no longer apply. Set them in its left panel (the sliders icon)."
+  if [[ $b == llama ]]; then
+    ctx=$(curl -s -m 5 "http://$HOST:$PORT/props" | python3 -c 'import sys,json; print(json.load(sys.stdin)["default_generation_settings"]["n_ctx"])' 2>/dev/null || true)
+  fi
+  echo "     * Context size: same panel. Tick 'Unlocked' and set it no higher than the server's context${ctx:+ ($ctx tokens right now)}."
+  echo "     * System prompt: a preset's SYSTEM_FILE is not sent. Paste that text into the character's"
+  echo "       Description instead (the card icon at the top right)."
+}
+
+cmd_tavern() {
+  # SillyTavern (https://docs.sillytavern.app): a chat page in the browser, built for long
+  # conversations with a character. It does not load a model. Like chat.py, it sends your
+  # messages to a backend's OpenAI-compatible address; what it adds is on its own side:
+  # characters, saved chats, summaries, a searchable memory, and image generation.
+  #   ./llm.sh serve            window 1: load a model, as always
+  #   ./llm.sh tavern           window 2: start SillyTavern, then open its page in a browser
+  # Its chats and settings live in $TAVERN_DIR/data, outside this repo.
+  local url="http://127.0.0.1:$TAVERN_PORT" args=()
+  if tavern_up; then
+    echo ">> SillyTavern is already running: open $url in a browser."
+    tavern_connect_note
+    return
+  fi
+  [[ -f "$TAVERN_DIR/server.js" ]] || {
+    echo "SillyTavern wasn't found in $TAVERN_DIR. Install it (it needs Node.js) with:"
+    echo "  git clone https://github.com/SillyTavern/SillyTavern -b release \"$TAVERN_DIR\""
+    echo "If it is somewhere else, set TAVERN_DIR in config.local.sh."
+    exit 1
+  }
+  command -v node >/dev/null || { echo "SillyTavern needs Node.js, and the 'node' command wasn't found: https://nodejs.org"; exit 1; }
+  if curl -s -m 2 -o /dev/null "$url"; then
+    echo "Port $TAVERN_PORT is already used by another program (vLLM's default is 8000 too)."
+    echo "Stop that program, or set another TAVERN_PORT in config.local.sh."
+    exit 1
+  fi
+  echo ">> SillyTavern: open $url in a browser. Ctrl-C here stops it."
+  echo ">> That address works only in a browser ON THIS MACHINE. From another computer, tunnel first:"
+  echo "     ssh -L $TAVERN_PORT:localhost:$TAVERN_PORT you@this-machine    then open http://localhost:$TAVERN_PORT"
+  tavern_connect_note
+  echo
+  # --port: given even when it is the default, so that "llm.sh stop tavern" can find this process.
+  # --listen=false: answer on 127.0.0.1 only, whatever SillyTavern's own config.yaml says.
+  args=(--port "$TAVERN_PORT" --listen=false)
+  # Over SSH there is no browser for it to open, so tell it not to try.
+  [[ -n "${SSH_CONNECTION:-}" ]] && args+=(--browserLaunchEnabled=false)
+  cd "$TAVERN_DIR"
+  if [[ -d node_modules ]]; then
+    NODE_ENV=production node server.js "${args[@]}"
+  else
+    # First run: SillyTavern's own start script downloads the packages it needs, then starts it.
+    # (After updating SillyTavern with "git pull", run its ./start.sh once for the same reason.)
+    ./start.sh "${args[@]}"
+  fi
+}
+
 cmd_uchat() {
   # Unsloth's built-in terminal chat. Omit the model to pick from the ones you've downloaded.
   unsloth chat "$@"
@@ -1153,6 +1261,7 @@ case "${1:-help}" in
   status)  cmd_status ;;
   stop)    shift; cmd_stop "$@" ;;
   studio)  shift; cmd_studio "$@" ;;
+  tavern)  cmd_tavern ;;
   uchat)   shift; cmd_uchat "$@" ;;
   presets) cmd_presets ;;
   help|-h|--help) cmd_help ;;
@@ -1174,8 +1283,9 @@ exit 0
 #
 #  2) Use a web UI (llama-server's own, or Unsloth Studio) from your laptop's browser
 #     with an SSH tunnel. On your LAPTOP:
-#        ssh -L 8080:localhost:8080 -L 8888:localhost:8888 you@workstation
-#     then browse to http://localhost:8080 (llama-server) or http://localhost:8888 (Studio).
+#        ssh -L 8080:localhost:8080 -L 8888:localhost:8888 -L 8000:localhost:8000 you@workstation
+#     then browse to http://localhost:8080 (llama-server), http://localhost:8888 (Studio) or
+#     http://localhost:8000 (SillyTavern).
 #     If you normally hop through another machine:  ssh -J you@jumphost -L ... you@workstation
 #
 #  3) Other OpenAI-compatible tools on your laptop (through the tunnel) can use:
