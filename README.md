@@ -56,7 +56,7 @@ Useful at any time:
 
 Load one big model at a time. `serve` warns you when another backend already holds one.
 
-**Prefer a browser to the terminal?** Two choices, both reached at `127.0.0.1` (from another
+**Prefer a browser to the terminal?** Three choices, all reached at `127.0.0.1` (from another
 computer: through an SSH tunnel, see the bottom of `llm.sh`):
 
 - `./llm.sh serve <preset>`, then open `http://127.0.0.1:8080`. This is llama-server's own
@@ -64,6 +64,39 @@ computer: through an SSH tunnel, see the bottom of `llm.sh`):
 - `./llm.sh studio <preset>`, then open `http://127.0.0.1:8888`. Unsloth Studio loads the
   preset's model and is given its settings. Studio's tools (such as web search) are switched
   off in this mode, so nothing typed into the chat is sent off the machine by a tool.
+- `./llm.sh serve <preset>` in one window and `./llm.sh tavern` in another, then open
+  `http://127.0.0.1:8000`. This is SillyTavern (below).
+
+**SillyTavern: characters, saved chats and memory.** [SillyTavern](https://docs.sillytavern.app)
+is a *front end*: a chat page that loads no model itself. Like `chat.py`, it sends your
+messages to whichever backend has a model loaded. What it adds is on its own side:
+characters, chats that are kept, summaries of old turns, a searchable memory and image
+generation. `./llm.sh tavern` starts it on `127.0.0.1` only and prints what to enter on its
+page to connect it. You do that once:
+
+| On SillyTavern's page (plug icon) | Value |
+|---|---|
+| API | Chat Completion |
+| Chat Completion Source | Custom (OpenAI-compatible) |
+| Custom Endpoint (Base URL) | `http://127.0.0.1:8080/v1` for llama.cpp (`tavern` prints the right one) |
+| API key | leave empty |
+
+That address is used by SillyTavern's program on the workstation, not by your browser. So
+from a laptop you tunnel only SillyTavern's own port (`ssh -L 8000:localhost:8000 you@workstation`)
+and the address above stays as it is. That `ssh` command logs you in and shows the
+workstation's prompt as usual: that is the tunnel working, and it lasts for as long as the
+login stays open. Then open `http://localhost:8000` in the laptop's browser. Three things move from `llm.sh` into SillyTavern:
+- **Sampling.** It sends its own temperature, top-p and so on with every message, so the
+  preset's values no longer apply. Set them in its left panel.
+- **Context size.** Same panel: tick "Unlocked" and set it no higher than the preset's `CTX`.
+  SillyTavern uses the number to decide how much history to send.
+- **System prompt.** A preset's `SYSTEM_FILE` is not sent. Paste the text into the
+  character's Description.
+
+`./llm.sh status` shows whether it is up, and `./llm.sh stop tavern` stops it. Plain `stop`
+leaves it running, because it holds no GPU memory. Its chats and settings are kept in
+`~/SillyTavern/data`, outside this repo (`TAVERN_DIR` in `config.local.sh` if yours is
+elsewhere). Treat that folder like saved chats: it holds everything typed into it.
 
 **Why `http://192.168.1.100:8888` doesn't open by default.** `llm.sh` starts every server on
 `127.0.0.1`, an address that only programs on the same machine can reach. From another

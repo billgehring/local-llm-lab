@@ -1178,6 +1178,8 @@ cmd_tavern() {
   echo ">> SillyTavern: open $url in a browser. Ctrl-C here stops it."
   echo ">> That address works only in a browser ON THIS MACHINE. From another computer, tunnel first:"
   echo "     ssh -L $TAVERN_PORT:localhost:$TAVERN_PORT you@this-machine    then open http://localhost:$TAVERN_PORT"
+  echo "   (That command logs you in as usual and shows a prompt: that is the tunnel working. It lasts"
+  echo "    for as long as that login stays open, and the browser to use is the one on the other computer.)"
   tavern_connect_note
   echo
   # --port: given even when it is the default, so that "llm.sh stop tavern" can find this process.

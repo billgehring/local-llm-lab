@@ -31,12 +31,15 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
 
 ## Layout
 - `llm.sh`: the entry point (`serve`, `chat`, `ask`, `cli`, `bench`, `models`, `find`, `quants`,
-  `status`, `stop`, `studio`, `uchat`, `presets`, `help`). `serve` takes a backend as its first
+  `status`, `stop`, `studio`, `tavern`, `uchat`, `presets`, `help`). `serve` takes a backend as its first
   word (`ollama`, `lmstudio`, `mlx`; anything else is a llama.cpp preset). `chat` and `ask` find
   the backend that has a model loaded (`detect_backend()`); `status` and `stop` cover all of them.
   `studio <preset>` starts Unsloth Studio with a preset (`unsloth studio run`, which renames a few
   llama-server flags: see `cmd_studio()`). `studio --lan` is the one opt-in `0.0.0.0` bind, for
   non-clinical experiments only; every default stays on `127.0.0.1`.
+  `tavern` starts SillyTavern (`$TAVERN_DIR`, default `~/SillyTavern`, port 8000), a front end
+  that holds no model: it is forced to `127.0.0.1`, shown by `status`, and stopped only by
+  `stop tavern`. Never read `$TAVERN_DIR/data` (the owner's chats).
   Presets are llama.cpp-only and live in `preset()`; options shared by all presets live in
   `common_server_opts()`, many of them commented out as things to try. The comment block at the
   top of the file is the `help` text: keep it in step with the commands.

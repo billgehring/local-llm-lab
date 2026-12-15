@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # in one window:
 ./llm.sh serve creative
-./llm.sh chat --system-file rp.txt --hide-think
+
+# other window:
+./llm.sh chat --system-file ~/rp.txt --hide-think
 
 # Names can be either default or your own:
 
