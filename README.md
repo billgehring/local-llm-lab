@@ -256,6 +256,8 @@ current chat a name (and saves it from then on), `/load NAME` switches to anothe
   Some models have levels of thinking instead of an off switch. Mistral 5 Nano (the
   `mistral5` presets) always thinks, at `low`, `high` or `max`: `--reasoning-effort low` on
   the server gives the shortest. `/think off` does not change it.
+  Both `mistral5` presets load the model's picture-reading file (3.4 GB) with it, so the texting
+  app can show the model photos; add `--no-mmproj` to a preset's `EXTRA` to leave it out.
   The `mistral5` preset uses a copy of Unsloth's chat template with one line added
   (`templates/mistral5-unsloth.jinja`). The original made a long conversation wait before
   every reply (about 55 seconds at 3,000 turns); the text sent to the model is the same.
@@ -375,6 +377,33 @@ Ollama model that loads will be squeezed or fall back to the CPU (or the reverse
   window. It needs about 10 seconds to unload its model.
 - To run two models side by side, give each its own GPU:
   `CUDA_VISIBLE_DEVICES=1 ./llm.sh serve small` (change `PORT` too).
+
+### Pictures: ComfyUI beside the chat model
+`./llm.sh image` starts [ComfyUI](https://github.com/Comfy-Org/ComfyUI), a server that makes
+pictures with image models the way llama-server makes text. Nobody types into it here: the
+texting app sends it a job and fetches the finished picture.
+
+```bash
+./llm.sh image install     # one time: ComfyUI at a fixed release, in ~/ComfyUI, with its own Python
+./llm.sh image download    # one time: the model files, about 36 GB, into the Hugging Face cache
+./llm.sh image             # start it (port 8188, this machine only); Ctrl-C or "stop image" ends it
+./llm.sh image models      # the model files it can see
+```
+
+- **It is the exception to "one server at a time".** It takes about 18 GB on one card
+  (`COMFY_GPU`, the second card by default) while it works, which fits beside a chat model
+  that leaves about 20 GB free on each card. A chat model that fills the cards leaves no room.
+- **What it costs the chat:** while a picture is being made, the chat model writes at about
+  two thirds of its usual speed.
+- **Speed measured here** (20 Dec 2026, chat model loaded): 8-11 seconds for a picture from
+  words alone, 15-30 seconds with one to three reference pictures.
+- **Which files:** the `int8` versions. These cards are from 2018 and have no fast path for the
+  usual `bf16` or `fp8` files; `int8` is the kind ComfyUI runs quickly on them.
+- **Kept private:** it answers on `127.0.0.1` only, with internet access, cloud nodes and
+  third-party add-ons switched off, and its working copies of pictures are held in memory
+  (`/dev/shm`) and discarded at each start and stop. The reasons are written in `cmd_image()`.
+- **Updating:** change `COMFY_TAG` on purpose and run `image install` again. Between
+  releases ComfyUI's building blocks can change, and a program's stored recipes with them.
 
 ### Comparing servers fairly
 - Use the **same model file and quant**. Ollama's `qwen4:latest` is not the same as

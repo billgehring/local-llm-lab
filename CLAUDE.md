@@ -31,7 +31,7 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
 
 ## Layout
 - `llm.sh`: the entry point (`serve`, `chat`, `ask`, `cli`, `bench`, `models`, `find`, `quants`,
-  `status`, `stop`, `studio`, `tavern`, `uchat`, `presets`, `update-llama`, `help`). `serve` takes a backend as its first
+  `status`, `stop`, `studio`, `tavern`, `image`, `uchat`, `presets`, `update-llama`, `help`). `serve` takes a backend as its first
   word (`ollama`, `lmstudio`, `mlx`; anything else is a llama.cpp preset). `chat` and `ask` find
   the backend that has a model loaded (`detect_backend()`); `status` and `stop` cover all of them.
   `studio <preset>` starts Unsloth Studio with a preset (`unsloth studio run`, which renames a few
@@ -40,6 +40,12 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
   `tavern` starts SillyTavern (`$TAVERN_DIR`, default `~/SillyTavern`, port 8000), a front end
   that holds no model: it is forced to `127.0.0.1`, shown by `status`, and stopped only by
   `stop tavern`. Never read `$TAVERN_DIR/data` (the owner's chats).
+  `image` starts ComfyUI (`$COMFY_DIR`, default `~/ComfyUI`, port 8188, pinned to release
+  `COMFY_TAG` and to one card, `COMFY_GPU`) for the texting app, with `--offline`,
+  `--disable-all-custom-nodes` and `--disable-metadata`; keep those flags, and install no
+  custom nodes or ComfyUI-Manager without the owner's say-so. Its working folder is
+  `/dev/shm/comfy-<user>`: never read it (it can hold pictures from the owner's chats).
+  `stop image` looks for the words `main.py --listen 127.0.0.1 --port N`, so keep them first.
 - `templates/`: chat templates a preset passes with `--chat-template-file` when the one inside
   a model file needs a correction. Each file says at its top where it came from, what was
   changed, and when it can be deleted.

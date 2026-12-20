@@ -39,13 +39,17 @@
 #     ./llm.sh tavern                   SillyTavern: a chat page in the browser with characters,
 #                                       saved chats and memory. It talks to whichever backend has
 #                                       a model loaded, and tells you the address to give it
+#     ./llm.sh image                    ComfyUI: the server that makes pictures (the texting app
+#                                       sends it jobs). "image install" and "image download" set
+#                                       it up; "image models" lists its files. See cmd_image()
 #     a browser at http://127.0.0.1:8080   llama.cpp only: llama-server's own chat page. It uses
 #                                       the preset's settings (SSH tunnel: bottom of this file)
 #
 #  STEP 3: LOOK AROUND, CLEAN UP
 #     ./llm.sh status                   what is running or loaded in each backend; GPU memory
 #     ./llm.sh stop [backend]           unload models and free the GPUs (no name = all backends,
-#                                       Unsloth Studio included). "stop tavern" stops SillyTavern
+#                                       Unsloth Studio and ComfyUI included). "stop tavern" stops
+#                                       SillyTavern, "stop image" just ComfyUI
 #     ./llm.sh presets                  the llama.cpp presets: name, model, context size, notes
 #     ./llm.sh models                   every model on disk, in all three stores, with sizes
 #     ./llm.sh find <words>             search Hugging Face for GGUF models
@@ -108,6 +112,29 @@ STUDIO_PORT=8888        # Unsloth Studio's web page
 TAVERN_PORT=8000        # SillyTavern's web page (its standard port)
 TAVERN_DIR="$HOME/SillyTavern"   # where SillyTavern was cloned (the folder with server.js)
 
+# ComfyUI: the server that makes pictures ("./llm.sh image"). Linux only here.
+COMFY_DIR="$HOME/ComfyUI"   # where ComfyUI was cloned (the folder with main.py)
+COMFY_PORT=8188             # ComfyUI's standard port
+COMFY_GPU=1                 # which graphics card it uses (0 = the first). One card is enough, and
+                            # pinning it keeps it out of the way of the other card
+COMFY_TAG=v0.49.3           # the ComfyUI release "image install" fetches. Move to a newer one on purpose:
+                            # between releases, node names and settings can change
+COMFY_TORCH="torch==2.15.0" # PyTorch for it, from the index below (cu132 = built for CUDA 13.2; the
+COMFY_TORCH_INDEX="https://download.pytorch.org/whl/cu132"   # wheel brings its own CUDA files)
+COMFY_WORK=""               # where ComfyUI keeps uploads, results and its own notes while running.
+                            # Empty = /dev/shm/comfy-<you>: memory only, gone at reboot, so pictures
+                            # are kept by the program that asked for them and nowhere else
+# The model files "image download" fetches into the Hugging Face cache and links into ComfyUI:
+# "<repo> <file>" per line. Qwen-Image 2.1 Turbo makes a picture from words and up to 10 reference
+# pictures; Krea 2 Turbo makes one from words only, with a slightly more phone-like look.
+# The int8 files are the kind that run fast on these 2018-generation cards (see README).
+COMFY_FILES="Comfy-Org/Qwen-Image-2.1 diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors
+Comfy-Org/Qwen-Image-2.1 text_encoders/qwen3vl_8b_int8_convrot.safetensors
+Comfy-Org/Qwen-Image-2.1 vae/qwen_image_2.1_vae_bf16.safetensors
+Comfy-Org/Krea-2 diffusion_models/krea2_turbo_int8_convrot.safetensors
+Comfy-Org/Krea-2 text_encoders/qwen3vl_4b_int8_convrot.safetensors
+Comfy-Org/Krea-2 vae/qwen_image_vae.safetensors"
+
 if [[ $PLATFORM == mac ]]; then
   DEFAULT_PRESET=qwen4-q4      # the 62 GB Q8 needs the GPU memory limit raised (see README)
 else
@@ -144,6 +171,13 @@ MLX_URL="http://127.0.0.1:$MLX_PORT"
 
 # SillyTavern is a FRONT END, not a backend: it loads no model and uses no GPU memory. Its
 # /version page names it, which tells it apart from anything else that might be on that port.
+comfy_up() { curl -sf -m 2 "http://127.0.0.1:$COMFY_PORT/system_stats" 2>/dev/null | grep -q comfyui_version; }
+comfy_clear() {   # throw away ComfyUI's working copies of uploads and results (the three folders it was given)
+  local work; work=$(comfy_work)
+  [[ -d "$work" ]] && rm -rf "$work/input" "$work/output" "$work/temp"
+  return 0
+}
+comfy_work() { if [[ -n "$COMFY_WORK" ]]; then echo "$COMFY_WORK"; elif [[ -d /dev/shm ]]; then echo "/dev/shm/comfy-$(id -un)"; else echo "${TMPDIR:-/tmp}/comfy-$(id -un)"; fi; }
 tavern_up() { curl -sf -m 2 "http://127.0.0.1:$TAVERN_PORT/version" 2>/dev/null | grep -q SillyTavern; }
 
 is_backend() { case "${1:-}" in llama|ollama|lmstudio|mlx) return 0 ;; esac; return 1; }
@@ -351,7 +385,9 @@ preset() {
   #     no "off". Left at the model's default (high) here, so a chat program can choose per
   #     request; the texting app's "thinking off" asks for "low". For low all the time, add:
   #       --reasoning-effort low
-  #   * --no-mmproj leaves out the picture-reading add-on (3.4 GB); remove it to send images.
+  #   * Picture reading is on: the model's add-on file for it (3.4 GB, "mmproj") is loaded with
+  #     the model, so the texting app can show it photos. To leave it out and save the memory,
+  #     add the line  --no-mmproj  to EXTRA.
   #   * --spec-type draft-mtp: the model's own next-few-tokens guesser, for speed. Same output.
   #     If replies are not faster with it (compare tok/s in chat.py), take the line out.
   mistral5)         # Mistral 5 Nano Q4, ~53 GB, for persona chat: maker's sampling + DRY. Persona text: rp.txt
@@ -359,7 +395,6 @@ preset() {
     CTX=131072
     EXTRA=(
       -np 1                          # one conversation at a time, so it gets the whole context
-      --no-mmproj
       --spec-type draft-mtp          # fetches a 3.5 GB helper file from the same repo on first use
       # Unsloth's chat template, with one line added so long chats don't wait before each reply
       # (the reason is written at the top of that file). "mistral5a" has a different template
@@ -383,7 +418,6 @@ preset() {
     CTX=131072
     EXTRA=(
       -np 1
-      --no-mmproj
       --spec-type draft-mtp          # built into this file: nothing extra to fetch
     )
     SAMPLE=(
@@ -1098,6 +1132,13 @@ cmd_status() {
     if mlx_up; then echo "  MLX         UP at $MLX_URL   model: $(mlx_model)"
     else echo "  MLX         not running                      start:  $0 serve mlx <hf-repo>"; fi
   fi
+  # --- ComfyUI (pictures: listed only when it is installed)
+  if [[ -f "$COMFY_DIR/main.py" ]] || comfy_up; then
+    echo
+    echo "PICTURES"
+    if comfy_up; then echo "  ComfyUI     UP at http://127.0.0.1:$COMFY_PORT (graphics card $COMFY_GPU)"
+    else echo "  ComfyUI     not running                      start:  $0 image"; fi
+  fi
   # --- SillyTavern (a front end: listed only when it is installed)
   if [[ -f "$TAVERN_DIR/server.js" ]] || tavern_up; then
     echo
@@ -1158,6 +1199,18 @@ stop_studio() {      # -INT is the same as pressing Ctrl-C in its window: Studio
   echo "Studio:     stopping Unsloth Studio on port $STUDIO_PORT (it takes about 10 seconds to free the GPUs)"
 }
 
+stop_image() {       # matches only a ComfyUI started by "llm.sh image" (it passes these words, in this order)
+  # TERM, not INT (Ctrl-C): a program started in the background by another program ignores INT.
+  if pkill -TERM -f "main.py --listen 127.0.0.1 --port $COMFY_PORT" 2>/dev/null; then
+    comfy_clear
+    echo "ComfyUI:    stopped (port $COMFY_PORT); its graphics-card memory is free again in a few seconds"
+  elif comfy_up; then
+    echo "ComfyUI is running, but it wasn't started by '$0 image': stop it where it was started."
+  else
+    return 1
+  fi
+}
+
 stop_tavern() {      # matches only a SillyTavern started by "llm.sh tavern" (it passes --port)
   if pkill -INT -f "server.js --port $TAVERN_PORT" 2>/dev/null; then
     echo "SillyTavern: stopped (port $TAVERN_PORT)"
@@ -1170,7 +1223,7 @@ stop_tavern() {      # matches only a SillyTavern started by "llm.sh tavern" (it
 
 cmd_stop() {
   #   ./llm.sh stop             everything that holds a model (the list below)
-  #   ./llm.sh stop ollama      just one backend: llama, ollama, lmstudio, mlx or studio
+  #   ./llm.sh stop ollama      just one backend: llama, ollama, lmstudio, mlx, studio or image
   #   ./llm.sh stop tavern      SillyTavern. Plain "stop" leaves it running: it uses no GPU
   #                             memory, and its page simply reconnects when a model is back.
   local any=1
@@ -1181,13 +1234,15 @@ cmd_stop() {
     mlx)      stop_mlx      && any=0 ;;
     studio)   stop_studio   && any=0 ;;
     tavern)   stop_tavern   && any=0 ;;
+    image)    stop_image    && any=0 ;;
     all)
       stop_llama    && any=0
       stop_ollama   && any=0
       stop_lmstudio && any=0
       stop_mlx      && any=0
-      stop_studio   && any=0 ;;
-    *) echo "usage: $0 stop [llama|ollama|lmstudio|mlx|studio|tavern]     (no name = everything holding a model)"; exit 1 ;;
+      stop_studio   && any=0
+      stop_image    && any=0 ;;
+    *) echo "usage: $0 stop [llama|ollama|lmstudio|mlx|studio|image|tavern]     (no name = everything holding a model)"; exit 1 ;;
   esac
   [[ $any == 0 ]] || echo "Nothing to stop."
   return 0
@@ -1332,6 +1387,105 @@ tavern_connect_note() {
   echo "     * Context size: same panel. Tick 'Unlocked' and set it no higher than the server's context${ctx:+ ($ctx tokens right now)}."
   echo "     * System prompt: a preset's SYSTEM_FILE is not sent. Paste that text into the character's"
   echo "       Description instead (the card icon at the top right)."
+}
+
+comfy_link_models() {   # make each downloaded file visible in ComfyUI's models folder (a link, not a copy)
+  local repo file src dir
+  echo "$COMFY_FILES" | while read -r repo file; do
+    [[ -n "$repo" ]] || continue
+    src=$(ls -d "$HF_HOME/hub/models--${repo//\//--}/snapshots"/*/"$file" 2>/dev/null | tail -1)
+    [[ -n "$src" ]] || continue
+    dir="$COMFY_DIR/models/$(dirname "$file")"
+    mkdir -p "$dir" && ln -sfn "$src" "$dir/$(basename "$file")"
+  done
+}
+
+cmd_image() {
+  # ComfyUI (https://github.com/Comfy-Org/ComfyUI): a server that makes pictures with image
+  # models, the way llama-server makes text. Nobody types into it here: a program (the texting
+  # app) sends it a job, a recipe of steps called a "workflow", and fetches the finished picture.
+  #   ./llm.sh image             start it and leave it running in this window (Ctrl-C stops it)
+  #   ./llm.sh image install     one time: fetch ComfyUI $COMFY_TAG and what it needs, into $COMFY_DIR
+  #   ./llm.sh image download    one time: fetch the model files (about 36 GB) and link them in
+  #   ./llm.sh image models      the model files ComfyUI can see, with sizes
+  #   ./llm.sh stop image        stop it and give its graphics-card memory back
+  # It shares the graphics cards with the chat model: about 18 GB on card $COMFY_GPU while it works.
+  # How it is locked down here (each is a flag below):
+  #   * it answers on 127.0.0.1 only;
+  #   * --offline: its browser page may not contact the internet, and the nodes that call paid
+  #     cloud services are off;
+  #   * --disable-all-custom-nodes: no third-party add-ons are loaded, even if some are installed.
+  #     Add-ons run as programs with your account's rights, and malicious ones have been published;
+  #   * --disable-metadata: the words of a request are not written into the picture file;
+  #   * uploads, results and its own database live in memory ($(comfy_work)), not on disk, and
+  #     the uploads and results are thrown away each time it starts or is stopped.
+  # It has no password: any program on this machine can send it a job. That is the same
+  # position llama-server is in.
+  local py="$COMFY_DIR/.venv/bin/python" work repo file last="" log
+  case "${1:-}" in
+    install)
+      [[ $PLATFORM == linux ]] || { echo "'image install' is written for the Linux machine (NVIDIA cards)."; exit 1; }
+      command -v uv >/dev/null || { echo "This needs 'uv' (https://docs.astral.sh/uv) to make ComfyUI's own Python folder."; exit 1; }
+      if [[ -f "$COMFY_DIR/main.py" ]]; then
+        echo ">> ComfyUI is already in $COMFY_DIR ($(git -C "$COMFY_DIR" describe --tags 2>/dev/null))."
+        echo "   To move to another release: set COMFY_TAG, then  git -C $COMFY_DIR fetch --depth 1 origin tag <tag> && git -C $COMFY_DIR checkout <tag>  and run this again."
+      else
+        git clone --branch "$COMFY_TAG" --depth 1 https://github.com/Comfy-Org/ComfyUI.git "$COMFY_DIR" || exit 1
+      fi
+      # Its own Python 3.13 folder (.venv), so nothing it installs touches the system's Python.
+      [[ -x "$py" ]] || uv venv --python 3.13 "$COMFY_DIR/.venv" || exit 1
+      uv pip install --python "$py" "$COMFY_TORCH" torchvision torchaudio --index-url "$COMFY_TORCH_INDEX" || exit 1
+      # requirements.txt only. manager_requirements.txt (the add-on manager) is left out on purpose.
+      uv pip install --python "$py" -r "$COMFY_DIR/requirements.txt" || exit 1
+      "$py" -c 'import torch; print("PyTorch", torch.__version__, "| graphics cards usable:", torch.cuda.is_available(), "| built for:", " ".join(torch.cuda.get_arch_list()))'
+      echo ">> Installed. Next:  $0 image download"
+      return ;;
+    download)
+      local hf; hf=$(find_hf) || exit 1
+      echo "$COMFY_FILES" | while read -r repo file; do
+        [[ -n "$repo" ]] || continue
+        echo ">> $repo  $file"
+        HF_HUB_DISABLE_TELEMETRY=1 "$hf" download "$repo" "$file" >/dev/null 2>&1 || echo "   !! that download failed; run this again to continue it"
+      done
+      comfy_link_models
+      echo ">> Done. '$0 image models' lists what ComfyUI can see."
+      return ;;
+    models)
+      [[ -d "$COMFY_DIR/models" ]] || { echo "ComfyUI isn't installed in $COMFY_DIR:  $0 image install"; exit 1; }
+      comfy_link_models
+      echo "== ComfyUI model files ($COMFY_DIR/models; links into the Hugging Face cache)"
+      for file in "$COMFY_DIR"/models/diffusion_models/* "$COMFY_DIR"/models/text_encoders/* "$COMFY_DIR"/models/vae/* "$COMFY_DIR"/models/loras/*; do
+        case "$file" in *.safetensors|*.gguf) ;; *) continue ;; esac
+        [[ -e "$file" ]] || { echo "  (broken link) ${file#$COMFY_DIR/models/}"; continue; }
+        echo "  $(ls -lnL "$file" | awk '{printf "%6.1f GB", $5/1e9}')  ${file#$COMFY_DIR/models/}"
+      done
+      return ;;
+    "") ;;
+    *) echo "usage: $0 image [install|download|models]     (no word = start it)"; exit 1 ;;
+  esac
+
+  if comfy_up; then echo ">> ComfyUI is already running at http://127.0.0.1:$COMFY_PORT."; return; fi
+  [[ -x "$py" && -f "$COMFY_DIR/main.py" ]] || { echo "ComfyUI isn't installed in $COMFY_DIR. Run:  $0 image install   then:  $0 image download"; exit 1; }
+  if curl -s -m 2 -o /dev/null "http://127.0.0.1:$COMFY_PORT"; then
+    echo "Port $COMFY_PORT is already used by another program. Stop it, or set another COMFY_PORT in config.local.sh."; exit 1
+  fi
+  comfy_link_models
+  work=$(comfy_work)
+  comfy_clear     # nothing is carried over from the last run
+  mkdir -p "$work/input" "$work/output" "$work/temp" "$work/user" && chmod 700 "$work" || { echo "Could not make the working folder $work"; exit 1; }
+  mkdir -p "$LOG_DIR"; log="$LOG_DIR/comfy-$(date +%Y%m%d-%H%M%S).log"
+  echo ">> ComfyUI $(git -C "$COMFY_DIR" describe --tags 2>/dev/null) at http://127.0.0.1:$COMFY_PORT, graphics card $COMFY_GPU. Ctrl-C here stops it."
+  echo ">> Working files in $work (memory only). Log: $log"
+  cd "$COMFY_DIR"
+  # "main.py --listen 127.0.0.1 --port N" come first and in this order: "stop image" looks for them.
+  exec "$py" main.py --listen 127.0.0.1 --port "$COMFY_PORT" \
+    --cuda-device "$COMFY_GPU" \
+    --offline --disable-all-custom-nodes --disable-metadata --disable-product-tips \
+    --vram-headroom 1 `# keep 1 GB of the card free, counting what other programs hold` \
+    --use-ck-attention `# the attention code that is both correct and fastest on these cards` \
+    --input-directory "$work/input" --output-directory "$work/output" --temp-directory "$work/temp" \
+    --user-directory "$work/user" --database-url "sqlite:///$work/user/comfy.db" \
+    >"$log" 2>&1
 }
 
 cmd_tavern() {
@@ -1563,6 +1717,7 @@ case "${1:-help}" in
   stop)    shift; cmd_stop "$@" ;;
   studio)  shift; cmd_studio "$@" ;;
   tavern)  cmd_tavern ;;
+  image)   shift; cmd_image "$@" ;;
   uchat)   shift; cmd_uchat "$@" ;;
   presets) cmd_presets ;;
   update-llama) shift; cmd_update_llama "$@" ;;
