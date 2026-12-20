@@ -15,7 +15,9 @@
 #     ./llm.sh serve [preset]           llama.cpp    Most control and the best speed stats. Uses
 #                                                    the PRESETS in this file (./llm.sh presets).
 #                                                    Stays in the foreground: chat from a 2nd window.
-#     ./llm.sh serve hf <repo>:<quant>  llama.cpp    Any GGUF model on Hugging Face, no preset needed.
+#     ./llm.sh serve hf <repo>:<quant> [context]
+#                                       llama.cpp    Any GGUF model on Hugging Face, no preset needed.
+#                                                    context = how many tokens it can hold (default 32768).
 #     ./llm.sh serve ollama <model>     Ollama       Easiest. Model names: ollama list
 #     ./llm.sh serve lmstudio <model>   LM Studio    Model names: lms ls
 #     ./llm.sh serve mlx <hf-repo>      MLX          Mac only (Apple's own format). Foreground.
@@ -51,6 +53,9 @@
 #     ./llm.sh download <repo>[:QUANT]  download a model into the Hugging Face cache, without
 #                                       starting a server (add --dry-run to see sizes first)
 #     ./llm.sh bench <file.gguf>        measure raw speed (tokens/sec) with llama-bench
+#     ./llm.sh update-llama             update llama.cpp itself (the copy built from source in
+#                                       ~/llama.cpp): build the newest version, test it, and keep
+#                                       the previous one. --check only looks; --back goes back
 #
 #  GOOD TO KNOW
 #   * Load ONE big model at a time. Two backends that both hold a model fight over GPU memory.
@@ -109,6 +114,8 @@ else
   DEFAULT_PRESET=qwen4
 fi
 LLAMA_BIN=""      # folder with llama-server/llama-cli; empty = search the usual places (below)
+LLAMA_SRC="${LLAMA_SRC:-$HOME/llama.cpp}"   # llama.cpp's source, if you build it yourself ("update-llama" updates it)
+LLAMA_TEST_GGUF=""  # a small .gguf file that "update-llama" loads to test a new build; empty = look for one
 HF_CLI=""         # Hugging Face's "hf" tool, for "download"; empty = search the usual places
 
 [[ -f "$SCRIPT_DIR/config.local.sh" ]] && source "$SCRIPT_DIR/config.local.sh"
@@ -333,6 +340,61 @@ preset() {
     ;;
 
 
+  # --- Mistral 5 Nano ("NemoChonk"): 95B MoE, 7B active. Needs a llama.cpp from 17 Dec 2026
+  # or later (./llm.sh update-llama). Both presets are set up for persona chat, like "creative":
+  #   * Sampling is what Mistral recommends for this model at every thinking level (temp 1.0,
+  #     top-p 1.0, min-p 0.005), plus DRY against phrases repeating in a long chat. DRY looks
+  #     back 2048 tokens here; its default of 64 is too short to notice a phrase from earlier.
+  #   * Context is cheap for this model: only 8 of its 40 layers keep a per-token memory, about
+  #     1 GB per 128k tokens. So it gets 128k, with no need for the 8-bit cache "creative" uses.
+  #   * Thinking: it always thinks before a reply. There are three levels (low, high, max) and
+  #     no "off". Left at the model's default (high) here, so a chat program can choose per
+  #     request; the texting app's "thinking off" asks for "low". For low all the time, add:
+  #       --reasoning-effort low
+  #   * --no-mmproj leaves out the picture-reading add-on (3.4 GB); remove it to send images.
+  #   * --spec-type draft-mtp: the model's own next-few-tokens guesser, for speed. Same output.
+  #     If replies are not faster with it (compare tok/s in chat.py), take the line out.
+  mistral5)         # Mistral 5 Nano Q4, ~53 GB, for persona chat: maker's sampling + DRY. Persona text: rp.txt
+    MODEL=(-hf unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF:UD-Q4_K_XL)
+    CTX=131072
+    EXTRA=(
+      -np 1                          # one conversation at a time, so it gets the whole context
+      --no-mmproj
+      --spec-type draft-mtp          # fetches a 3.5 GB helper file from the same repo on first use
+      # Unsloth's chat template, with one line added so long chats don't wait before each reply
+      # (the reason is written at the top of that file). "mistral5a" has a different template
+      # inside it, which doesn't have the problem.
+      --chat-template-file "$SCRIPT_DIR/templates/mistral5-unsloth.jinja"
+    )
+    SAMPLE=(
+      --temp 1.0
+      --top-k 0 --top-p 1.0          # 0 and 1.0 mean "off"
+      --min-p 0.005
+      --dry-multiplier 0.7 --dry-base 1.75 --dry-allowed-length 2 --dry-penalty-last-n 2048
+    )
+    SYSTEM_FILE=rp.txt
+    ;;
+  # The same model with its refusals removed ("abliterated") by the Heretic method: the edit
+  # is chosen to change the model's other behaviour as little as possible, and this one
+  # publishes its measurements (model card on Hugging Face). MXFP4_MOE keeps the experts in
+  # Mistral's own 4-bit format, so it is the counterpart of the Q4 above, not a smaller copy.
+  mistral5a)        # Mistral 5 Nano abliterated (Heretic), ~55 GB, for persona chat. Persona text: rp.txt
+    MODEL=(-hf synthetic0x/NemoChonk-Nano-95B-A7B-Heretic-GGUF:MXFP4_MOE)
+    CTX=131072
+    EXTRA=(
+      -np 1
+      --no-mmproj
+      --spec-type draft-mtp          # built into this file: nothing extra to fetch
+    )
+    SAMPLE=(
+      --temp 1.0
+      --top-k 0 --top-p 1.0
+      --min-p 0.005
+      --dry-multiplier 0.7 --dry-base 1.75 --dry-allowed-length 2 --dry-penalty-last-n 2048
+    )
+    SYSTEM_FILE=rp.txt
+    ;;
+
   # Same model with a smaller quant: faster, leaves room for a bigger context.
   qwen4-q4)         # ~36 GB. Default on the Mac
     MODEL=(-hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL)
@@ -407,10 +469,16 @@ preset() {
     ;;
 
   # --- ANY Hugging Face GGUF repo: ./llm.sh serve hf user/repo-GGUF:QUANT ---
-  hf)               # any GGUF repo on Hugging Face:  serve hf user/Repo-GGUF:QUANT
-    [[ -n "${2:-}" ]] || { echo "usage: $0 serve hf user/Repo-GGUF:QUANT"; exit 1; }
+  hf)               # any GGUF repo on Hugging Face:  serve hf user/Repo-GGUF:QUANT [context]
+    [[ -n "${2:-}" && "${2:-}" != -* ]] || { echo "usage: $0 serve hf user/Repo-GGUF:QUANT [context size in tokens]"; exit 1; }
     MODEL=(-hf "$2")
     CTX=32768
+    if [[ -n "${3:-}" ]]; then        # an optional third word: the context size
+      case "$3" in
+        *[!0-9]*) echo "The context size must be a whole number of tokens, such as 65536 (got '$3')."; exit 1 ;;
+      esac
+      CTX=$3
+    fi
     EXTRA=()
     SAMPLE=()        # empty: the server uses the model's built-in or llama.cpp defaults
     ;;
@@ -563,7 +631,7 @@ PY
 
 # --- llama.cpp: llama-server loads ONE model and stays in the foreground of this window.
 serve_llama() {
-  preset "${1:-$DEFAULT_PRESET}" "${2:-}"
+  preset "${1:-$DEFAULT_PRESET}" "${2:-}" "${3:-}"
   common_server_opts
   local server; server=$(find_bin llama-server)
   if llama_up || llama_starting; then
@@ -835,7 +903,10 @@ cmd_models() {
     # fail, and with "set -eo pipefail" that would end the whole listing right here.
     { find -L "$d/snapshots" -type f 2>/dev/null || true; } | sort |
     while read -r path; do
-      size=$(wc -c < "$path" | tr -d ' ')
+      # The size comes from the folder entry ("ls -l", 5th column; -L follows the cache's links).
+      # "wc -c" would also give it, but some versions read the whole file to count: a minute
+      # or more for a cache full of 50 GB models.
+      size=$(ls -lnL "$path" | awk '{print $5}')
       rel=${path#"$d/snapshots/"}
       f=${rel#*/}                              # drop the snapshot hash folder
       case "$f" in
@@ -878,7 +949,7 @@ cmd_quants() {
   local base; base=$(basename "$repo"); base=${base%-GGUF}; base=${base%-gguf}
   need_jq
   curl -s "https://huggingface.co/api/models/$repo/tree/main?recursive=true" | jq -r --arg base "$base" '
-    [ .[] | select(.path|endswith(".gguf")) | select(.path|test("mmproj|mtp-|dflash|MTP/|patch")|not)
+    [ .[] | select(.path|endswith(".gguf")) | select(.path|test("mmproj|mtp-|dflash|MTP/|patch|imatrix")|not)
       | (.path|split("/")) as $p                                    # folders, then the file name
       | ($p|last | sub("-0000[0-9]-of-.*";"") | sub("\\.gguf$";"")) as $stem   # name without "-00001-of-00002.gguf"
       | {q: (if ($p|length) > 1 and ($stem|ascii_downcase|endswith($p[-2]|ascii_downcase))
@@ -1320,6 +1391,119 @@ cmd_uchat() {
   #   unsloth chat --help
 }
 
+# --- Update llama.cpp (the copy built from source), without breaking what works -----------
+# llama.cpp changes every day, and a model that came out this week usually needs a version
+# from this week. But the newest version does not always build or run on this machine. So:
+#   1. the programs in use now are copied aside (build/bin-previous);
+#   2. the newest source is fetched and built;
+#   3. the new llama-server must start, and, if a small model is on disk, load it (on the
+#      CPU, so a model that is in GPU memory is not disturbed) and answer one request;
+#   4. if anything fails, the source and the programs are put back as they were.
+# A model that is loaded keeps running on the version it was started with; the new version is
+# used from the next "serve" on.
+#   llm.sh update-llama            update, if there is anything new
+#   llm.sh update-llama --check    only say whether there is anything new
+#   llm.sh update-llama --back     go back to the programs from before the last update
+llama_put_back() {      # $1 = the folder with the kept programs, $2 = where they belong
+  local f
+  for f in "$1"/*; do
+    [[ -f "$f" ]] || continue
+    rm -f "$2/$(basename "$f")"       # remove first: a program that is running can't be overwritten
+    cp -p "$f" "$2/"
+  done
+}
+
+llama_build_works() {   # $1 = the folder with the new programs. Says why if it doesn't.
+  local bin="$1" gguf="$LLAMA_TEST_GGUF" port=8097 pid i ok=1
+  "$bin/llama-server" --version >/dev/null 2>&1 || { echo "   the new llama-server does not start"; return 1; }
+  if [[ -z "$gguf" ]]; then           # no test model named: take a small one from the cache, if any
+    gguf=$(ls "$HF_HOME"/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/*/*.gguf 2>/dev/null | head -1 || true)
+  fi
+  if [[ -z "$gguf" || ! -f "$gguf" ]]; then
+    echo "   (no small test model on disk, so only 'does it start' was checked. For a fuller test:"
+    echo "    $0 download unsloth/Qwen3-0.6B-GGUF:Q8_0   or set LLAMA_TEST_GGUF in config.local.sh)"
+    return 0
+  fi
+  "$bin/llama-server" -m "$gguf" --host 127.0.0.1 --port "$port" -ngl 0 -c 2048 --no-webui >/dev/null 2>&1 &
+  pid=$!
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+    sleep 2
+    kill -0 "$pid" 2>/dev/null || break                       # it ended by itself: a failure
+    if curl -sf -m 2 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
+      curl -sf -m 60 "http://127.0.0.1:$port/v1/chat/completions" -H 'Content-Type: application/json' \
+        -d '{"messages":[{"role":"user","content":"Say hi."}],"max_tokens":8}' 2>/dev/null | grep -q '"choices"' && ok=0
+      break
+    fi
+  done
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  (( ok == 0 )) || echo "   the new llama-server could not load a small model and answer"
+  return $ok
+}
+
+cmd_update_llama() {
+  local mode="${1:-}" src="$LLAMA_SRC" bin keep old new count log jobs targets f
+  bin="$src/build/bin"; keep="$src/build/bin-previous"
+  if [[ ! -d "$src/.git" || ! -f "$src/build/CMakeCache.txt" ]]; then
+    echo "There is no llama.cpp built from source in $src, so there is nothing to update here."
+    echo "(A copy from Homebrew is updated with 'brew upgrade llama.cpp'; Unsloth updates its own.)"
+    exit 1
+  fi
+  if [[ $mode == --back ]]; then
+    [[ -d "$keep" ]] || { echo "No previous programs are kept in $keep."; exit 1; }
+    old=$(cat "$keep.commit" 2>/dev/null || true)
+    llama_put_back "$keep" "$bin"
+    [[ -n "$old" ]] && git -C "$src" reset -q --hard "$old"
+    echo "llama.cpp is back at the previous version: $("$bin/llama-server" --version 2>&1 | head -1)"
+    echo "(The next update-llama fetches the newest version again.)"
+    return 0
+  fi
+  if [[ -n "$(git -C "$src" status --porcelain --untracked-files=no)" ]]; then
+    echo "The source in $src has changes of your own, so it is left alone. See them with:"
+    echo "  git -C $src status"
+    exit 1
+  fi
+  old=$(git -C "$src" rev-parse HEAD)
+  git -C "$src" fetch -q origin || { echo "Could not reach the llama.cpp repository. Nothing was changed."; exit 1; }
+  new=$(git -C "$src" rev-parse '@{upstream}')
+  if [[ "$old" == "$new" ]]; then
+    echo "llama.cpp is up to date: $(git -C "$src" log -1 --format='%h, %ad' --date=short)"
+    return 0
+  fi
+  count=$(git -C "$src" rev-list --count "$old..$new")
+  echo "llama.cpp: $count new changes since $(git -C "$src" log -1 --format='%h (%ad)' --date=short "$old")."
+  [[ $mode == --check ]] && { echo "Install them with:  $0 update-llama"; return 0; }
+
+  # 1. keep the programs that work now
+  rm -rf "$keep"; cp -pR "$bin" "$keep"; echo "$old" > "$keep.commit"
+  # Build the same programs as are there now (llama-server, llama-cli, ...).
+  targets=""
+  for f in "$bin"/llama-*; do [[ -x "$f" ]] && targets="$targets $(basename "$f")"; done
+  jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+  log="$LOG_DIR/update-llama-$(date +%Y%m%d-%H%M%S).log"
+  echo ">> building$targets with $jobs jobs (10 to 30 minutes). Details: $log"
+  # 2. fetch and build   3. test
+  if git -C "$src" merge -q --ff-only "$new" >"$log" 2>&1 &&
+     cmake -S "$src" -B "$src/build" >>"$log" 2>&1 &&
+     cmake --build "$src/build" --config Release -j "$jobs" --target $targets >>"$log" 2>&1 &&
+     llama_build_works "$bin"; then
+    echo "llama.cpp updated: $("$bin/llama-server" --version 2>&1 | head -1)"
+    echo "The previous programs are kept in $keep (go back with: $0 update-llama --back)."
+    if llama_up || llama_starting; then
+      echo "The model that is loaded now keeps running on the previous version until it is next loaded."
+    fi
+  else
+    # 4. put everything back
+    echo "!! The new version did not build or did not pass the test. Putting the previous one back."
+    grep -m 3 -i 'error' "$log" | sed 's/^/   /' || true
+    git -C "$src" reset -q --hard "$old"
+    llama_put_back "$keep" "$bin"
+    echo "   llama.cpp is unchanged: $("$bin/llama-server" --version 2>&1 | head -1)"
+    echo "   Often the cause is fixed upstream within days: the next update-llama tries again. Log: $log"
+    exit 1
+  fi
+}
+
 cmd_presets() {
   # Reads the names and notes straight out of preset() above, then runs each preset to see
   # which model and context size it sets. So a preset you add shows up here by itself.
@@ -1381,6 +1565,7 @@ case "${1:-help}" in
   tavern)  cmd_tavern ;;
   uchat)   shift; cmd_uchat "$@" ;;
   presets) cmd_presets ;;
+  update-llama) shift; cmd_update_llama "$@" ;;
   help|-h|--help) cmd_help ;;
   *)       echo "Unknown command '$1'. The commands are:"; echo; cmd_help; exit 1 ;;
 esac

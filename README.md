@@ -169,6 +169,24 @@ smarter per GB.
 ```
 The text after `:` is matched against the file names, so use the quant name exactly as
 `llm.sh quants` prints it. Without `:QUANT`, llama.cpp takes `Q4_K_M` if the repo has one.
+A number after the model sets the context size in tokens (the default is 32768):
+`./llm.sh serve hf unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL 65536`. This is also the command
+the texting app runs for a model added on its Settings screen.
+
+**If a new model will not load** ("unknown model architecture" in the server's output), the
+llama.cpp on this machine is older than the model. Update it:
+```bash
+./llm.sh update-llama --check    # is there a newer llama.cpp?
+./llm.sh update-llama            # build it, test it, switch to it (10 to 30 minutes)
+./llm.sh update-llama --back     # go back to the version from before the last update
+```
+This is for a llama.cpp built from source in `~/llama.cpp` (the workstation). The new version
+replaces the old one only if it builds and passes a quick test: `llama-server` must start,
+load a small model on the CPU and answer one request. Otherwise the source and the programs
+are put back as they were, and the command says so. A model that is loaded keeps running on
+the version it was started with. The nightly `~/bin/update-all` runs this too. The test model
+is `unsloth/Qwen3-0.6B-GGUF` if it is in the cache, or the file named by `LLAMA_TEST_GGUF` in
+`config.local.sh`; with neither, only "does it start" is checked.
 
 What you will see in the server window:
 1. **Download** (first run only). llama-server prints nothing while it downloads, so `llm.sh`
@@ -235,6 +253,12 @@ current chat a name (and saves it from then on), `/load NAME` switches to anothe
   can read images (through the web UI at :8080). Add `--no-mmproj` to save ~1 GB of VRAM.
 - **Thinking models** (Qwen, gpt-oss, DeepSeek-R1...): in the chat, `/think off` for fast
   answers. On the server, `--reasoning off` or `--reasoning-budget N`.
+  Some models have levels of thinking instead of an off switch. Mistral 5 Nano (the
+  `mistral5` presets) always thinks, at `low`, `high` or `max`: `--reasoning-effort low` on
+  the server gives the shortest. `/think off` does not change it.
+  The `mistral5` preset uses a copy of Unsloth's chat template with one line added
+  (`templates/mistral5-unsloth.jinja`). The original made a long conversation wait before
+  every reply (about 55 seconds at 3,000 turns); the text sent to the model is the same.
 - **Downloading without serving** (e.g. overnight, or before going offline):
   ```bash
   ./llm.sh download unsloth/REPO-GGUF:UD-Q4_K_XL --dry-run   # which files, how big; downloads nothing

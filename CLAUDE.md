@@ -26,12 +26,12 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
 | Compute | 2× Quadro RTX 8000 (Turing, sm_75), 48 GB each, NVLink; 128 GB RAM | 96 GB unified (Metal); GPU limit ~72 GB by default |
 | Notes | **No BF16/FP8 in hardware**: use FP16 for training/vLLM. FlashAttention-2 (Python) is not available on Turing; llama.cpp's own flash attention works. | `iogpu.wired_limit_mb` raises the GPU limit. MLX is an alternative to GGUF. |
 | HF cache | `/mnt/1tb_nvme_data/huggingface_cache` (set in `~/.bashrc`) | `$HF_HOME`, or `~/.cache/huggingface` (shell is zsh: `~/.zshrc`) |
-| llama.cpp | `~/llama.cpp/build/bin` (Unsloth prebuilt, CUDA); `llama-bench` only in `~/.unsloth/llama.cpp/build/bin` | Unsloth's copy or Homebrew |
+| llama.cpp | `~/llama.cpp/build/bin`: built from source (ggml-org, CUDA), updated by `llm.sh update-llama`. Unsloth's own prebuilt copy, with `llama-bench`, is in `~/.unsloth/llama.cpp/build/bin` | Unsloth's copy or Homebrew |
 | Ollama | system service, port 11434, models in `/mnt/8tb_storage/models/ollama` | installed |
 
 ## Layout
 - `llm.sh`: the entry point (`serve`, `chat`, `ask`, `cli`, `bench`, `models`, `find`, `quants`,
-  `status`, `stop`, `studio`, `tavern`, `uchat`, `presets`, `help`). `serve` takes a backend as its first
+  `status`, `stop`, `studio`, `tavern`, `uchat`, `presets`, `update-llama`, `help`). `serve` takes a backend as its first
   word (`ollama`, `lmstudio`, `mlx`; anything else is a llama.cpp preset). `chat` and `ask` find
   the backend that has a model loaded (`detect_backend()`); `status` and `stop` cover all of them.
   `studio <preset>` starts Unsloth Studio with a preset (`unsloth studio run`, which renames a few
@@ -40,9 +40,19 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
   `tavern` starts SillyTavern (`$TAVERN_DIR`, default `~/SillyTavern`, port 8000), a front end
   that holds no model: it is forced to `127.0.0.1`, shown by `status`, and stopped only by
   `stop tavern`. Never read `$TAVERN_DIR/data` (the owner's chats).
+- `templates/`: chat templates a preset passes with `--chat-template-file` when the one inside
+  a model file needs a correction. Each file says at its top where it came from, what was
+  changed, and when it can be deleted.
   Presets are llama.cpp-only and live in `preset()`; options shared by all presets live in
   `common_server_opts()`, many of them commented out as things to try. The comment block at the
   top of the file is the `help` text: keep it in step with the commands.
+  `update-llama` rebuilds the llama.cpp in `$LLAMA_SRC` (`~/llama.cpp`) from the newest source
+  and keeps the result only if it builds and passes a load test; the previous programs stay in
+  `build/bin-previous`. `~/bin/update-all` (the nightly cron job) calls it.
+  The texting app (`~/texting-app`) runs `presets`, `models`, `quants`, `stop llama`,
+  `serve <preset>` and `serve hf <repo:quant> <context>` and reads their output: the first line
+  of `models`, the table of `presets` and the size lines of `quants` are parsed there, so keep
+  their layout.
 - `chat.py`: a streaming terminal client for any OpenAI-compatible server. Reads llama-server's
   `timings` for speed stats, and estimates them for other servers.
 - `config.local.sh`: per-machine overrides (from `config.local.sh.example`). Git-ignored.
