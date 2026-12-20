@@ -235,9 +235,18 @@ current chat a name (and saves it from then on), `/load NAME` switches to anothe
   can read images (through the web UI at :8080). Add `--no-mmproj` to save ~1 GB of VRAM.
 - **Thinking models** (Qwen, gpt-oss, DeepSeek-R1...): in the chat, `/think off` for fast
   answers. On the server, `--reasoning off` or `--reasoning-budget N`.
-- **Downloading without serving** (e.g. overnight):
-  `~/.unsloth/studio/unsloth_studio/bin/hf download unsloth/REPO-GGUF --include "*UD-Q4_K_XL*"`
-  (that `hf` tool came with Unsloth. Add `alias hf=~/.unsloth/studio/unsloth_studio/bin/hf` to `~/.bashrc`.)
+- **Downloading without serving** (e.g. overnight, or before going offline):
+  ```bash
+  ./llm.sh download unsloth/REPO-GGUF:UD-Q4_K_XL --dry-run   # which files, how big; downloads nothing
+  ./llm.sh download unsloth/REPO-GGUF:UD-Q4_K_XL             # into the cache; then serve hf ... as usual
+  ./llm.sh download unsloth/REPO                             # a whole repo (e.g. weights for fine-tuning)
+  ```
+  The quant name works as with `serve hf` (upper/lower case doesn't matter). A download that
+  stops partway resumes when you run the command again, and files you already have are
+  skipped. Options after the repo go to Hugging Face's `hf download` tool (e.g. `--local-dir`).
+  `llm.sh` finds a working `hf` (yours, or the copy that came with Unsloth Studio); to install
+  your own: `pipx install "huggingface_hub[cli]"`. If `HF_HUB_OFFLINE=1` is set, it refuses to
+  download and tells you how to override it for that one command.
 
 ---
 

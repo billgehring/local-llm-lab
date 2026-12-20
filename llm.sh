@@ -48,6 +48,8 @@
 #     ./llm.sh models                   every model on disk, in all three stores, with sizes
 #     ./llm.sh find <words>             search Hugging Face for GGUF models
 #     ./llm.sh quants <repo>            list a repo's quants and their sizes
+#     ./llm.sh download <repo>[:QUANT]  download a model into the Hugging Face cache, without
+#                                       starting a server (add --dry-run to see sizes first)
 #     ./llm.sh bench <file.gguf>        measure raw speed (tokens/sec) with llama-bench
 #
 #  GOOD TO KNOW
@@ -107,6 +109,7 @@ else
   DEFAULT_PRESET=qwen4
 fi
 LLAMA_BIN=""      # folder with llama-server/llama-cli; empty = search the usual places (below)
+HF_CLI=""         # Hugging Face's "hf" tool, for "download"; empty = search the usual places
 
 [[ -f "$SCRIPT_DIR/config.local.sh" ]] && source "$SCRIPT_DIR/config.local.sh"
 export HF_HOME
@@ -285,6 +288,29 @@ preset() {
 
   creativea)         # Qwen4 Q8 for persona chat: loose sampling + DRY anti-repetition. Persona text: rp.txt
     MODEL=(-hf huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF )
+    CTX=32768
+    EXTRA=(
+      -fa on -ctk q8_0 -ctv q8_0     # context memory in 8-bit instead of 16 (needs flash attention on)
+      -np 1                          # one conversation at a time, so it gets the whole context
+      # Not in Qwen4's list, but worth trying (remove the "#" to switch one on):
+      # --spec-type draft-mtp --spec-draft-n-max 2   # faster replies, same quality (as in "qwen4")
+      # --reasoning off              # no "thinking" before each reply: quicker, more like a real DM
+    )
+    SAMPLE=(
+      --temp 1.0
+      --top-k 0 --top-p 1.0          # 0 and 1.0 mean "off"
+      --min-p 0.05
+      --dry-multiplier 0.7 --dry-base 1.75 --dry-allowed-length 2
+      --repeat-penalty 1.0 --repeat-last-n 512     # 1.0 = off, so the 512 has no effect (see next line)
+      # --dry-penalty-last-n 512     # how far back DRY looks for repeats (default: only 64 tokens)
+    )
+    # The persona ("system prompt") is a plain text file next to llm.sh. llama-server has no
+    # option to load one, so the chat sends it:  ./llm.sh chat --system-file rp.txt
+    SYSTEM_FILE=rp.txt
+    ;;
+
+  creativeo)         # using Obliteratus
+    MODEL=(-hf OBLITERATUS/Qwen4-35B-A3B-OBLITERATED-GGUF  )
     CTX=32768
     EXTRA=(
       -fa on -ctk q8_0 -ctv q8_0     # context memory in 8-bit instead of 16 (needs flash attention on)
@@ -805,7 +831,9 @@ cmd_models() {
     repo=$(basename "$d"); repo=${repo#models--}; repo=${repo/--//}
     printf '\n  %-50s %s total\n' "$repo" "$(du -shL "$d" 2>/dev/null | cut -f1)"
     # (portable: no GNU-only "find -printf", so this works on macOS too)
-    find -L "$d/snapshots" -type f 2>/dev/null | sort |
+    # "|| true": a repo folder with no snapshots yet (a download that never started) makes find
+    # fail, and with "set -eo pipefail" that would end the whole listing right here.
+    { find -L "$d/snapshots" -type f 2>/dev/null || true; } | sort |
     while read -r path; do
       size=$(wc -c < "$path" | tr -d ' ')
       rel=${path#"$d/snapshots/"}
@@ -867,6 +895,92 @@ cmd_quants() {
     echo "Fits fully on the GPUs if size + context memory (a few GB to ~20 GB) < ~94 GB."
   fi
   echo "Run it:  llm.sh serve hf $repo:<QUANT>      e.g.  llm.sh serve hf $repo:UD-Q4_K_XL"
+  echo "Or only download it now (no server):  llm.sh download $repo:<QUANT>"
+}
+
+# Find a WORKING copy of Hugging Face's "hf" command-line tool. Several programs bring their own
+# copy, and one can break after an update, so each candidate is tried with --help before use.
+# "huggingface-cli" is the tool's old name: its "download" works the same way.
+find_hf() {
+  local c
+  for c in "$HF_CLI" "$(command -v hf 2>/dev/null)" "$HOME/.local/bin/hf" \
+           "$HOME/.unsloth/studio/unsloth_studio/bin/hf" "$(command -v huggingface-cli 2>/dev/null)"; do
+    [[ -n "$c" && -x "$c" ]] && "$c" download --help >/dev/null 2>&1 && { echo "$c"; return; }
+  done
+  echo "Can't find a working 'hf' tool. Install it with:  pipx install \"huggingface_hub[cli]\"" >&2
+  echo "(or set HF_CLI=/path/to/hf in config.local.sh)" >&2
+  return 1
+}
+
+cmd_download() {
+  # Download a model into the Hugging Face cache WITHOUT starting any backend: handy overnight,
+  # or before going offline. Files land in $HF_HOME/hub, the same cache that "serve hf",
+  # Unsloth and Python use, so they find the files there later and don't download them again.
+  #   llm.sh download user/Repo-GGUF:QUANT   one quant of a GGUF repo (names: llm.sh quants <repo>)
+  #   llm.sh download user/Repo              the whole repo (e.g. safetensors weights for fine-tuning)
+  # Anything after the repo goes straight to "hf download", for example:
+  #   --dry-run                  list what would be downloaded, and how big it is
+  #   --include "*mmproj-F16*"   also get a file the quant pattern doesn't cover (add as many as you like)
+  #   --local-dir ./somewhere    a plain folder copy instead of the cache
+  local spec="${1:-}"
+  if [[ -z "$spec" || "$spec" == -* ]]; then
+    echo "usage: $0 download <user/Repo>[:QUANT] [hf download options]"
+    echo "   e.g. $0 download unsloth/Qwen3-8B-GGUF:UD-Q4_K_XL --dry-run"
+    exit 1
+  fi
+  shift
+  # HF_HUB_OFFLINE=1 blocks ALL network access, downloads included. Don't switch it off behind
+  # your back: it may be set on purpose (e.g. while working with confidential data).
+  if [[ -n "${HF_HUB_OFFLINE:-}" && "${HF_HUB_OFFLINE}" != 0 ]]; then
+    echo "HF_HUB_OFFLINE is set, which blocks downloads. If that's fine, run:"
+    echo "  HF_HUB_OFFLINE=0 $0 download $spec $*"
+    exit 1
+  fi
+  local hf; hf=$(find_hf) || exit 1
+  local repo="${spec%%:*}" quant="" pat=()
+  [[ "$spec" == *:* ]] && quant="${spec#*:}"
+  local a dry=0
+  for a in "$@"; do [[ "$a" == --dry-run ]] && dry=1; done
+  if [[ -n "$quant" ]]; then
+    # "*" also matches "/" here, so this one pattern catches both layouts Hugging Face repos use:
+    #   Model-UD-Q4_K_XL.gguf  (one file)   and   UD-Q4_K_XL/Model-UD-Q4_K_XL-00001-of-00002.gguf
+    # Glob patterns are case-sensitive, so each letter becomes [qQ]: then q4_k_m finds Q4_K_M,
+    # the same way "serve hf" does. Vision add-ons (mmproj-*.gguf) are left out; "serve hf"
+    # fetches the one it needs.
+    local i ch lo up glob=""
+    for (( i=0; i<${#quant}; i++ )); do
+      ch=${quant:i:1}
+      lo=$(printf '%s' "$ch" | tr '[:upper:]' '[:lower:]'); up=$(printf '%s' "$ch" | tr '[:lower:]' '[:upper:]')
+      if [[ "$lo" != "$up" ]]; then glob+="[$lo$up]"; else glob+="$ch"; fi
+    done
+    pat=(--include "*$glob*")
+    # Check the name first: a pattern that matches nothing "succeeds" with 0 files downloaded.
+    # Hugging Face's own errors (e.g. "Access denied" for a gated model) start with "Error";
+    # show those as they are, so they aren't mistaken for a wrong quant name.
+    if (( ! dry )); then
+      local check; check=$("$hf" download "$repo" "${pat[@]}" --dry-run 2>&1) || true
+      if ! grep -qi '\.gguf' <<<"$check"; then
+        if grep -q '^Error' <<<"$check"; then
+          grep '^Error' <<<"$check"
+          [[ "$check" == *[Aa]ccess* || "$check" == *401* || "$check" == *403* ]] &&
+            echo "Gated model? Accept its terms on huggingface.co with your account, and set HF_TOKEN (see README)."
+        else
+          echo "No GGUF file in $repo matches '$quant'. The quants it has:  $0 quants $repo"
+        fi
+        exit 1
+      fi
+    fi
+  fi
+  (( dry )) && echo ">> what would be downloaded (nothing is, with --dry-run):" \
+            || echo ">> downloading $repo${quant:+ (quant $quant)} into $HF_HOME/hub"
+  "$hf" download "$repo" "${pat[@]}" "$@"
+  (( dry )) && return
+  echo
+  if [[ -n "$quant" ]]; then
+    echo "Done. Serve it with:  $0 serve hf $repo:$quant"
+  else
+    echo "Done. See it with:  $0 models"
+  fi
 }
 
 cmd_status() {
@@ -1260,6 +1374,7 @@ case "${1:-help}" in
   models)  cmd_models ;;
   find)    shift; cmd_find "$@" ;;
   quants)  shift; cmd_quants "$@" ;;
+  download) shift; cmd_download "$@" ;;
   status)  cmd_status ;;
   stop)    shift; cmd_stop "$@" ;;
   studio)  shift; cmd_studio "$@" ;;
