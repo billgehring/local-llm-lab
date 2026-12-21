@@ -134,6 +134,10 @@ Comfy-Org/Qwen-Image-2.1 vae/qwen_image_2.1_vae_bf16.safetensors
 Comfy-Org/Krea-2 diffusion_models/krea2_turbo_int8_convrot.safetensors
 Comfy-Org/Krea-2 text_encoders/qwen3vl_4b_int8_convrot.safetensors
 Comfy-Org/Krea-2 vae/qwen_image_vae.safetensors"
+# What "image files" and "image get" accept as a repository and as a file in it. Letters, digits,
+# dot, dash and underscore only: these words end up in a web address and in a file name.
+COMFY_REPO_OK='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
+COMFY_FILE_OK='^[A-Za-z0-9][A-Za-z0-9._/-]*[.]safetensors$'
 
 if [[ $PLATFORM == mac ]]; then
   DEFAULT_PRESET=qwen4-q4      # the 62 GB Q8 needs the GPU memory limit raised (see README)
@@ -1408,6 +1412,9 @@ cmd_image() {
   #   ./llm.sh image install     one time: fetch ComfyUI $COMFY_TAG and what it needs, into $COMFY_DIR
   #   ./llm.sh image download    one time: fetch the model files (about 36 GB) and link them in
   #   ./llm.sh image models      the model files ComfyUI can see, with sizes
+  #   ./llm.sh image files <owner/Repo>                the .safetensors files in a Hugging Face repository
+  #   ./llm.sh image get lora|model <owner/Repo> <file>   fetch one more file: an add-on, or another
+  #                              version of a model (the texting app's Settings screen runs these two)
   #   ./llm.sh stop image        stop it and give its graphics-card memory back
   # It shares the graphics cards with the chat model: about 18 GB on card $COMFY_GPU while it works.
   # How it is locked down here (each is a flag below):
@@ -1460,8 +1467,40 @@ cmd_image() {
         echo "  $(ls -lnL "$file" | awk '{printf "%6.1f GB", $5/1e9}')  ${file#$COMFY_DIR/models/}"
       done
       return ;;
+    files)
+      # The files in a Hugging Face repository that "image get" could fetch, with sizes.
+      repo="${2:-}"
+      [[ "$repo" =~ $COMFY_REPO_OK ]] || { echo "usage: $0 image files <owner/Repo>"; exit 1; }
+      need_jq
+      curl -s -m 30 "https://huggingface.co/api/models/$repo/tree/main?recursive=true" \
+        | jq -r '.[]? | select(.type=="file") | select(.path|endswith(".safetensors")) | "\(.size)\t\(.path)"' 2>/dev/null \
+        | awk -F'\t' '{printf "%9.2f GB  %s\n", $1/1e9, $2}'
+      return ;;
+    get)
+      # Fetch ONE extra file for ComfyUI and link it in:
+      #   lora   an add-on that sits on top of an image model (a "LoRA"): small, changes its look
+      #   model  another version of an image model itself (a "fine-tune"): replaces the big file
+      # Only .safetensors files are taken. That format holds numbers and nothing else; the older
+      # .ckpt/.pt formats can carry a program that runs when the file is opened.
+      # The link is named <owner>--<Repo>--<file>, so two repositories cannot collide.
+      local kind="${2:-}" folder src name hf
+      repo="${3:-}"; file="${4:-}"
+      case "$kind" in lora) folder=loras ;; model) folder=diffusion_models ;; *) folder="" ;; esac
+      if [[ -z "$folder" || ! "$repo" =~ $COMFY_REPO_OK || ! "$file" =~ $COMFY_FILE_OK || "$file" == *..* ]]; then
+        echo "usage: $0 image get lora|model <owner/Repo> <path/in/the/repo.safetensors>"; exit 1
+      fi
+      [[ -d "$COMFY_DIR/models" ]] || { echo "ComfyUI isn't installed in $COMFY_DIR:  $0 image install"; exit 1; }
+      hf=$(find_hf) || exit 1
+      echo ">> $repo  $file"
+      HF_HUB_DISABLE_TELEMETRY=1 "$hf" download "$repo" "$file" >/dev/null 2>&1 || { echo "   !! that download failed; run this again to continue it"; exit 1; }
+      src=$(ls -d "$HF_HOME/hub/models--${repo//\//--}/snapshots"/*/"$file" 2>/dev/null | tail -1)
+      [[ -n "$src" ]] || { echo "   !! downloaded, but the file is not where it was expected"; exit 1; }
+      name="${repo//\//--}--$(basename "$file")"
+      mkdir -p "$COMFY_DIR/models/$folder" && ln -sfn "$src" "$COMFY_DIR/models/$folder/$name" || exit 1
+      echo ">> Linked as $folder/$name"
+      return ;;
     "") ;;
-    *) echo "usage: $0 image [install|download|models]     (no word = start it)"; exit 1 ;;
+    *) echo "usage: $0 image [install|download|models|files <repo>|get lora|model <repo> <file>]     (no word = start it)"; exit 1 ;;
   esac
 
   if comfy_up; then echo ">> ComfyUI is already running at http://127.0.0.1:$COMFY_PORT."; return; fi

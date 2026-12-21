@@ -388,7 +388,15 @@ texting app sends it a job and fetches the finished picture.
 ./llm.sh image download    # one time: the model files, about 36 GB, into the Hugging Face cache
 ./llm.sh image             # start it (port 8188, this machine only); Ctrl-C or "stop image" ends it
 ./llm.sh image models      # the model files it can see
+./llm.sh image files <owner/Repo>                  # the .safetensors files in a Hugging Face repository
+./llm.sh image get lora|model <owner/Repo> <file>  # fetch one more file and link it in
 ```
+
+`image get` is for experiments: `lora` fetches an add-on (a small file that shifts how a
+model's pictures look) into `models/loras`, `model` another version of an image model into
+`models/diffusion_models`. Only `.safetensors` files are taken: that format holds numbers and
+nothing else, where `.ckpt` and `.pt` can carry a program that runs when the file is opened.
+The texting app's Settings screen runs these two commands for you.
 
 - **It is the exception to "one server at a time".** It takes about 18 GB on one card
   (`COMFY_GPU`, the second card by default) while it works, which fits beside a chat model
