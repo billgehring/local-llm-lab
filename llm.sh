@@ -138,6 +138,17 @@ Comfy-Org/Krea-2 vae/qwen_image_vae.safetensors"
 # dot, dash and underscore only: these words end up in a web address and in a file name.
 COMFY_REPO_OK='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
 COMFY_FILE_OK='^[A-Za-z0-9][A-Za-z0-9._/-]*[.]safetensors$'
+# Civitai (https://civitai.com): the other large site for image models and add-ons. "image get
+# <kind> civitai <number>" fetches from there; the number is a "model version id" (in a model
+# page's address after modelVersionId=, or in the page's details). Some files can be fetched by
+# anyone; for the others the site wants to know who asks. Then make a token on your account page
+# there (https://civitai.com/user/account, "API Keys") and put it in config.local.sh:
+#     CIVITAI_TOKEN="..."
+# It is sent to civitai.com only, as a header, and never printed. config.local.sh is not in git.
+CIVITAI_TOKEN=""
+CIVITAI_SITE="https://civitai.com"     # the site's address; the token is sent here and nowhere else
+CIVITAI_DIR="$HOME/.cache/civitai"     # where files fetched from Civitai are kept (linked into ComfyUI)
+CIVITAI_ID_OK='^[0-9]{1,12}$'
 
 if [[ $PLATFORM == mac ]]; then
   DEFAULT_PRESET=qwen4-q4      # the 62 GB Q8 needs the GPU memory limit raised (see README)
@@ -1404,6 +1415,36 @@ comfy_link_models() {   # make each downloaded file visible in ComfyUI's models 
   done
 }
 
+comfy_folder() {    # "image get"'s word for a kind of file -> the folder ComfyUI looks for it in
+  case "$1" in
+    lora)       echo loras ;;              # an add-on that sits on top of an image model (a "LoRA")
+    model)      echo diffusion_models ;;   # the big file of a model that comes in three parts
+    checkpoint) echo checkpoints ;;        # a model in ONE file: picture model, text reader and decoder together
+    encoder)    echo text_encoders ;;      # the part that reads the words (a "text encoder" or "CLIP")
+    vae)        echo vae ;;                # the part that turns the model's result into a picture
+    *)          return 1 ;;
+  esac
+}
+
+civitai_get() {     # civitai_get <path under /api/v1/>: print what the site answers (JSON)
+  if [[ -n "$CIVITAI_TOKEN" ]]; then
+    curl -s -m 30 -H "Authorization: Bearer $CIVITAI_TOKEN" "$CIVITAI_SITE/api/v1/$1"
+  else
+    curl -s -m 30 "$CIVITAI_SITE/api/v1/$1"
+  fi
+}
+
+# From a model version's description (JSON on stdin), the one file "image get" would fetch: the
+# one the site marks as the main one, if it is a .safetensors file. Prints nothing if there is none.
+civitai_file() {
+  jq -c '[.files[]? | select((.metadata.format // "") == "SafeTensor") | select(.name | endswith(".safetensors"))]
+         | (map(select(.primary == true)) + .) | .[0] // empty' 2>/dev/null
+}
+
+# The name a file from Civitai gets in ComfyUI's folder: civitai--<number>--<its own name>, with
+# anything but letters, digits, dot, dash and underscore replaced. (The file's JSON on stdin.)
+civitai_name() { echo "civitai--$1--$(jq -r '.name' | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '_')"; }
+
 cmd_image() {
   # ComfyUI (https://github.com/Comfy-Org/ComfyUI): a server that makes pictures with image
   # models, the way llama-server makes text. Nobody types into it here: a program (the texting
@@ -1413,8 +1454,12 @@ cmd_image() {
   #   ./llm.sh image download    one time: fetch the model files (about 36 GB) and link them in
   #   ./llm.sh image models      the model files ComfyUI can see, with sizes
   #   ./llm.sh image files <owner/Repo>                the .safetensors files in a Hugging Face repository
-  #   ./llm.sh image get lora|model <owner/Repo> <file>   fetch one more file: an add-on, or another
-  #                              version of a model (the texting app's Settings screen runs these two)
+  #   ./llm.sh image get <kind> <owner/Repo> <file>    fetch one more file from Hugging Face
+  #   ./llm.sh image info civitai <number>             what a model version on Civitai is (name, kind,
+  #                              which family of models it belongs to, its file, the words that trigger it)
+  #   ./llm.sh image get <kind> civitai <number>       fetch that file from Civitai
+  #                              <kind> is lora, model, checkpoint, encoder or vae: see comfy_folder().
+  #                              The texting app's Settings screen runs these four.
   #   ./llm.sh stop image        stop it and give its graphics-card memory back
   # It shares the graphics cards with the chat model: about 18 GB on card $COMFY_GPU while it works.
   # How it is locked down here (each is a flag below):
@@ -1428,7 +1473,7 @@ cmd_image() {
   #     the uploads and results are thrown away each time it starts or is stopped.
   # It has no password: any program on this machine can send it a job. That is the same
   # position llama-server is in.
-  local py="$COMFY_DIR/.venv/bin/python" work repo file last="" log
+  local py="$COMFY_DIR/.venv/bin/python" work repo file last="" log part
   case "${1:-}" in
     install)
       [[ $PLATFORM == linux ]] || { echo "'image install' is written for the Linux machine (NVIDIA cards)."; exit 1; }
@@ -1461,11 +1506,44 @@ cmd_image() {
       [[ -d "$COMFY_DIR/models" ]] || { echo "ComfyUI isn't installed in $COMFY_DIR:  $0 image install"; exit 1; }
       comfy_link_models
       echo "== ComfyUI model files ($COMFY_DIR/models; links into the Hugging Face cache)"
-      for file in "$COMFY_DIR"/models/diffusion_models/* "$COMFY_DIR"/models/text_encoders/* "$COMFY_DIR"/models/vae/* "$COMFY_DIR"/models/loras/*; do
+      for file in "$COMFY_DIR"/models/checkpoints/* "$COMFY_DIR"/models/diffusion_models/* "$COMFY_DIR"/models/text_encoders/* "$COMFY_DIR"/models/vae/* "$COMFY_DIR"/models/loras/*; do
         case "$file" in *.safetensors|*.gguf) ;; *) continue ;; esac
         [[ -e "$file" ]] || { echo "  (broken link) ${file#$COMFY_DIR/models/}"; continue; }
-        echo "  $(ls -lnL "$file" | awk '{printf "%6.1f GB", $5/1e9}')  ${file#$COMFY_DIR/models/}"
+        echo "  $(ls -lnL "$file" | awk '{printf "%6.2f GB", $5/1e9}')  ${file#$COMFY_DIR/models/}"
       done
+      # Files on their way from Civitai: how much of each has arrived (the texting app shows this).
+      for part in "$CIVITAI_DIR"/*/*.part; do
+        [[ -f "$part" ]] || continue
+        echo "  $(ls -ln "$part" | awk '{printf "%d", $5}') bytes  civitai/$(basename "$(dirname "$part")") (arriving)"
+      done
+      return ;;
+    info)
+      # What a model version on Civitai is, one "name<TAB>value" line each. Only the number is sent.
+      [[ "${2:-}" == civitai && "${3:-}" =~ $CIVITAI_ID_OK ]] || { echo "usage: $0 image info civitai <model version number>"; exit 1; }
+      need_jq
+      local meta picked
+      meta=$(civitai_get "model-versions/$3")
+      [[ -n "$(echo "$meta" | jq -r '.id // empty' 2>/dev/null)" ]] || { echo "error	Civitai has no model version $3, or could not be reached"; exit 1; }
+      echo "$meta" | jq -r '
+        def flat: tostring | gsub("[\\t\\n\\r]"; " ");
+        "name\t\((.model.name // "") | flat)",
+        "version\t\((.name // "") | flat)",
+        "type\t\((.model.type // "") | flat)",
+        "base\t\((.baseModel // "") | flat)",
+        "words\t\(((.trainedWords // []) | join(", ")) | flat)",
+        "adult\t\(.model.nsfw // false)"'
+      picked=$(echo "$meta" | civitai_file)
+      if [[ -n "$picked" ]]; then
+        echo "$picked" | jq -r '
+          def flat: tostring | gsub("[\\t\\n\\r]"; " ");
+          "file\t\(.name | flat)",
+          "bytes\t\(((.sizeKB // 0) * 1024) | floor)",
+          "precision\t\((.metadata.fp // "") | flat)",
+          "scan\t\((.pickleScanResult // "") | flat) \((.virusScanResult // "") | flat)"'
+        echo "link	$(echo "$picked" | civitai_name "$3")"      # what the file will be called in ComfyUI's folder
+      else
+        echo "file	"      # no .safetensors file in this version: nothing here can be fetched
+      fi
       return ;;
     files)
       # The files in a Hugging Face repository that "image get" could fetch, with sizes.
@@ -1477,17 +1555,65 @@ cmd_image() {
         | awk -F'\t' '{printf "%9.2f GB  %s\n", $1/1e9, $2}'
       return ;;
     get)
-      # Fetch ONE extra file for ComfyUI and link it in:
-      #   lora   an add-on that sits on top of an image model (a "LoRA"): small, changes its look
-      #   model  another version of an image model itself (a "fine-tune"): replaces the big file
+      # Fetch ONE extra file for ComfyUI and link it in. The kinds are listed in comfy_folder().
       # Only .safetensors files are taken. That format holds numbers and nothing else; the older
       # .ckpt/.pt formats can carry a program that runs when the file is opened.
-      # The link is named <owner>--<Repo>--<file>, so two repositories cannot collide.
+      # The link is named <owner>--<Repo>--<file> (or civitai--<number>--<file>), so two sources
+      # cannot collide.
       local kind="${2:-}" folder src name hf
       repo="${3:-}"; file="${4:-}"
-      case "$kind" in lora) folder=loras ;; model) folder=diffusion_models ;; *) folder="" ;; esac
+      folder=$(comfy_folder "$kind") || folder=""
+      if [[ -n "$folder" && "$repo" == civitai && "$file" =~ $CIVITAI_ID_OK ]]; then
+        # ---- from Civitai, by model version number ----
+        [[ -d "$COMFY_DIR/models" ]] || { echo "ComfyUI isn't installed in $COMFY_DIR:  $0 image install"; exit 1; }
+        need_jq
+        local id="$file" meta picked url want have code sum
+        meta=$(civitai_get "model-versions/$id")
+        picked=$(echo "$meta" | civitai_file)
+        [[ -n "$picked" ]] || { echo "   !! model version $id has no .safetensors file (or Civitai could not be reached)"; exit 1; }
+        # The site scans each file. One it has not passed is not fetched.
+        if echo "$picked" | jq -e '((.pickleScanResult // "Success") != "Success") or ((.virusScanResult // "Success") != "Success")' >/dev/null; then
+          echo "   !! Civitai's own scan has not passed this file, so it is not fetched"; exit 1
+        fi
+        url=$(echo "$picked" | jq -r '.downloadUrl // empty')
+        case "$url" in "$CIVITAI_SITE"/api/download/*) ;; *) echo "   !! unexpected download address"; exit 1 ;; esac
+        want=$(echo "$picked" | jq -r '.hashes.SHA256 // empty' | tr 'A-F' 'a-f')
+        # The file's own name, with anything but letters, digits, dot, dash and underscore replaced.
+        name=$(echo "$picked" | civitai_name "$id")
+        [[ "$name" =~ ^[A-Za-z0-9._-]+[.]safetensors$ ]] || { echo "   !! the file's name cannot be used"; exit 1; }
+        mkdir -p "$CIVITAI_DIR/$id" || exit 1
+        src="$CIVITAI_DIR/$id/$name"
+        if [[ ! -f "$src" ]]; then
+          echo ">> civitai  $id  $name"
+          # -L: the site answers with a link to where the file really is. curl does not pass the
+          # token on to that other address. -C -: go on where an earlier try stopped.
+          if [[ -n "$CIVITAI_TOKEN" ]]; then
+            code=$(curl -sS -L -C - -o "$src.part" -w '%{http_code}' -H "Authorization: Bearer $CIVITAI_TOKEN" "$url" 2>/dev/null)
+          else
+            code=$(curl -sS -L -C - -o "$src.part" -w '%{http_code}' "$url" 2>/dev/null)
+          fi
+          case "$code" in
+            200|206) ;;
+            416) ;;     # "nothing left to fetch": the earlier try had the whole file
+            401|403) rm -f "$src.part"
+                 echo "   !! Civitai wants to know who asks for this file. Make a token on your account page there"
+                 echo "      and put  CIVITAI_TOKEN=\"...\"  in config.local.sh (see the top of llm.sh)."; exit 3 ;;
+            *)   echo "   !! that download failed (answer $code); run this again to continue it"; exit 1 ;;
+          esac
+          # The site publishes a fingerprint (SHA-256) of each file: what arrived must match it.
+          if [[ -n "$want" ]]; then
+            if command -v sha256sum >/dev/null; then sum=$(sha256sum "$src.part" | cut -d' ' -f1); else sum=$(shasum -a 256 "$src.part" | cut -d' ' -f1); fi
+            [[ "$sum" == "$want" ]] || { rm -f "$src.part"; echo "   !! what arrived is not the file Civitai describes (fingerprint differs); it was thrown away"; exit 1; }
+          fi
+          mv "$src.part" "$src" || exit 1
+        fi
+        mkdir -p "$COMFY_DIR/models/$folder" && ln -sfn "$src" "$COMFY_DIR/models/$folder/$name" || exit 1
+        echo ">> Linked as $folder/$name"
+        return
+      fi
       if [[ -z "$folder" || ! "$repo" =~ $COMFY_REPO_OK || ! "$file" =~ $COMFY_FILE_OK || "$file" == *..* ]]; then
-        echo "usage: $0 image get lora|model <owner/Repo> <path/in/the/repo.safetensors>"; exit 1
+        echo "usage: $0 image get lora|model|checkpoint|encoder|vae <owner/Repo> <path/in/the/repo.safetensors>"
+        echo "       $0 image get lora|model|checkpoint|encoder|vae civitai <model version number>"; exit 1
       fi
       [[ -d "$COMFY_DIR/models" ]] || { echo "ComfyUI isn't installed in $COMFY_DIR:  $0 image install"; exit 1; }
       hf=$(find_hf) || exit 1
@@ -1500,7 +1626,7 @@ cmd_image() {
       echo ">> Linked as $folder/$name"
       return ;;
     "") ;;
-    *) echo "usage: $0 image [install|download|models|files <repo>|get lora|model <repo> <file>]     (no word = start it)"; exit 1 ;;
+    *) echo "usage: $0 image [install|download|models|files <repo>|info civitai <number>|get <kind> <repo> <file>|get <kind> civitai <number>]     (no word = start it)"; exit 1 ;;
   esac
 
   if comfy_up; then echo ">> ComfyUI is already running at http://127.0.0.1:$COMFY_PORT."; return; fi

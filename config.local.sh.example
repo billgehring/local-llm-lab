@@ -28,3 +28,4 @@
 # TAVERN_PORT=8000
 
 # HF_TOKEN=hf_xxx      # only for gated models. Keep tokens out of git.
+# CIVITAI_TOKEN=xxx    # an API key from your Civitai account page: most files there need one to download.

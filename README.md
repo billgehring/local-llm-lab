@@ -389,14 +389,41 @@ texting app sends it a job and fetches the finished picture.
 ./llm.sh image             # start it (port 8188, this machine only); Ctrl-C or "stop image" ends it
 ./llm.sh image models      # the model files it can see
 ./llm.sh image files <owner/Repo>                  # the .safetensors files in a Hugging Face repository
-./llm.sh image get lora|model <owner/Repo> <file>  # fetch one more file and link it in
+./llm.sh image get <kind> <owner/Repo> <file>      # fetch one more file from Hugging Face and link it in
+./llm.sh image info civitai <number>               # what Civitai says about a model version
+./llm.sh image get <kind> civitai <number>         # fetch that version's file from Civitai
 ```
 
-`image get` is for experiments: `lora` fetches an add-on (a small file that shifts how a
-model's pictures look) into `models/loras`, `model` another version of an image model into
-`models/diffusion_models`. Only `.safetensors` files are taken: that format holds numbers and
-nothing else, where `.ckpt` and `.pt` can carry a program that runs when the file is opened.
-The texting app's Settings screen runs these two commands for you.
+`image get` fetches one more file for the picture server. `<kind>` says which of ComfyUI's
+folders it belongs in:
+
+| Kind | Folder under `~/ComfyUI/models/` | What it is |
+|---|---|---|
+| `lora` | `loras` | An add-on: a small file that shifts how a model's pictures look. |
+| `model` | `diffusion_models` | The picture model of a family that comes in three parts (Qwen-Image, Krea). |
+| `checkpoint` | `checkpoints` | A model in one file (Stable Diffusion XL and the models built on it). |
+| `encoder` | `text_encoders` | The part that reads the words, for a three-part model. |
+| `vae` | `vae` | The part that turns the result into a picture, for a three-part model. |
+
+Only `.safetensors` files are taken: that format holds numbers and nothing else, where
+`.ckpt` and `.pt` can carry a program that runs when the file is opened. The texting app's
+Settings screen runs these commands for you.
+
+**Civitai.** A file there is named by its *model version* number: on the model's page pick
+a version, and the page's address ends in `modelVersionId=<number>`. `image info` prints what
+the site says (name, type, base model, trigger words, file, size); `image get` downloads the
+file into `CIVITAI_DIR` (`~/.cache/civitai` unless you set it), checks it against the
+SHA-256 fingerprint the site publishes, and links it into the folder as
+`civitai--<number>--<file name>`. A file is refused if it is not `.safetensors` or if
+Civitai's own scan did not pass it. Most downloads need an account: make an API key on your
+Civitai account page and put it in `config.local.sh`, which is never committed:
+
+```bash
+CIVITAI_TOKEN="..."
+```
+
+Without a key, `image get` stops with exit code 3 and says so. The key is sent to
+civitai.com only, never to the storage address the download is redirected to.
 
 - **It is the exception to "one server at a time".** It takes about 18 GB on one card
   (`COMFY_GPU`, the second card by default) while it works, which fits beside a chat model
