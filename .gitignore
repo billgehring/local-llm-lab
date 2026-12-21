@@ -14,3 +14,5 @@ phi/
 *.safetensors
 __pycache__/
 .DS_Store
+# persona sheets are the owner's own writing: they stay on this machine
+rp*.txt
