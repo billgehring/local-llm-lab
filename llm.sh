@@ -1459,7 +1459,9 @@ cmd_image() {
   #                              which family of models it belongs to, its file, the words that trigger it)
   #   ./llm.sh image get <kind> civitai <number>       fetch that file from Civitai
   #                              <kind> is lora, model, checkpoint, encoder or vae: see comfy_folder().
-  #                              The texting app's Settings screen runs these four.
+  #   ./llm.sh image card <owner/Repo>                 what the maker wrote about a repository (its page)
+  #   ./llm.sh image card civitai <number>             the same for a model version on Civitai
+  #                              The texting app's Settings screen runs these six.
   #   ./llm.sh stop image        stop it and give its graphics-card memory back
   # It shares the graphics cards with the chat model: about 18 GB on card $COMFY_GPU while it works.
   # How it is locked down here (each is a flag below):
@@ -1545,6 +1547,35 @@ cmd_image() {
         echo "file	"      # no .safetensors file in this version: nothing here can be fetched
       fi
       return ;;
+    card)
+      # What the maker wrote about a file, as plain text: where add-ons say which strength,
+      # guidance and steps they want, and which words switch them on. From Hugging Face it is
+      # the repository's README.md (its "model card"); from Civitai the version's notes and
+      # the model's description, with the HTML marks taken out. At most 20,000 characters.
+      # Only the repository's name, or the number, is sent. Prints nothing if there is none.
+      if [[ "${2:-}" == civitai && "${3:-}" =~ $CIVITAI_ID_OK ]]; then
+        need_jq
+        local meta id
+        meta=$(civitai_get "model-versions/$3")
+        id=$(echo "$meta" | jq -r '.modelId // empty' 2>/dev/null)
+        [[ "$id" =~ $CIVITAI_ID_OK ]] || exit 1
+        { echo "$meta" | jq -r '
+            "\(.model.name // "") (\(.name // ""))",
+            "Base model: \(.baseModel // "")",
+            "Trigger words: \((.trainedWords // []) | join(", "))",
+            (if (.description // "") != "" then "About this version:", .description else empty end)'
+          civitai_get "models/$id" | jq -r '(.description // "")'
+        } 2>/dev/null | jq -R -r '
+            gsub("<(br|/p|/li|/h[1-6]|/div|/tr)[^>]*>"; "\n") | gsub("<li[^>]*>"; "- ") | gsub("<[^>]*>"; "")
+            | gsub("&nbsp;"; " ") | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&quot;"; "\"") | gsub("&#39;"; "\u0027") | gsub("&amp;"; "&")' \
+          | head -c 20000
+        return
+      fi
+      repo="${2:-}"
+      [[ "$repo" =~ $COMFY_REPO_OK ]] || { echo "usage: $0 image card <owner/Repo>   or   $0 image card civitai <model version number>"; exit 1; }
+      # -f: a repository without a page (or one that is private) prints nothing, not an error page.
+      curl -s -f -L -m 30 "https://huggingface.co/$repo/raw/main/README.md" | head -c 20000
+      return ;;
     files)
       # The files in a Hugging Face repository that "image get" could fetch, with sizes.
       repo="${2:-}"
@@ -1626,7 +1657,7 @@ cmd_image() {
       echo ">> Linked as $folder/$name"
       return ;;
     "") ;;
-    *) echo "usage: $0 image [install|download|models|files <repo>|info civitai <number>|get <kind> <repo> <file>|get <kind> civitai <number>]     (no word = start it)"; exit 1 ;;
+    *) echo "usage: $0 image [install|download|models|files <repo>|card <repo>|card civitai <number>|info civitai <number>|get <kind> <repo> <file>|get <kind> civitai <number>]     (no word = start it)"; exit 1 ;;
   esac
 
   if comfy_up; then echo ">> ComfyUI is already running at http://127.0.0.1:$COMFY_PORT."; return; fi

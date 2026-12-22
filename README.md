@@ -392,6 +392,8 @@ texting app sends it a job and fetches the finished picture.
 ./llm.sh image get <kind> <owner/Repo> <file>      # fetch one more file from Hugging Face and link it in
 ./llm.sh image info civitai <number>               # what Civitai says about a model version
 ./llm.sh image get <kind> civitai <number>         # fetch that version's file from Civitai
+./llm.sh image card <owner/Repo>                   # what the maker wrote about a repository (its page), as text
+./llm.sh image card civitai <number>               # the same for a model version on Civitai
 ```
 
 `image get` fetches one more file for the picture server. `<kind>` says which of ComfyUI's
@@ -404,6 +406,12 @@ folders it belongs in:
 | `checkpoint` | `checkpoints` | A model in one file (Stable Diffusion XL and the models built on it). |
 | `encoder` | `text_encoders` | The part that reads the words, for a three-part model. |
 | `vae` | `vae` | The part that turns the result into a picture, for a three-part model. |
+
+`image card` prints what a file's maker wrote about it: the page ("model card") of a
+Hugging Face repository, or the description of a model version on Civitai with the HTML
+marks taken out, cut at 20,000 characters. That is where an add-on says which strength,
+guidance and steps it wants and which words switch it on. The texting app keeps it with
+the file.
 
 Only `.safetensors` files are taken: that format holds numbers and nothing else, where
 `.ckpt` and `.pt` can carry a program that runs when the file is opened. The texting app's
