@@ -31,7 +31,7 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
 
 ## Layout
 - `llm.sh`: the entry point (`serve`, `chat`, `ask`, `cli`, `bench`, `models`, `find`, `quants`,
-  `status`, `stop`, `studio`, `tavern`, `image`, `uchat`, `presets`, `update-llama`, `help`). `serve` takes a backend as its first
+  `status`, `stop`, `studio`, `tavern`, `image`, `voice`, `uchat`, `presets`, `update-llama`, `help`). `serve` takes a backend as its first
   word (`ollama`, `lmstudio`, `mlx`; anything else is a llama.cpp preset). `chat` and `ask` find
   the backend that has a model loaded (`detect_backend()`); `status` and `stop` cover all of them.
   `studio <preset>` starts Unsloth Studio with a preset (`unsloth studio run`, which renames a few
@@ -46,6 +46,9 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
   custom nodes or ComfyUI-Manager without the owner's say-so. Its working folder is
   `/dev/shm/comfy-<user>`: never read it (it can hold pictures from the owner's chats).
   `stop image` looks for the words `main.py --listen 127.0.0.1 --port N`, so keep them first.
+  `voice say` and `voice hear` start two small llama-servers for the texting app's voice notes
+  (ports `VOICE_SAY_PORT`, `VOICE_HEAR_PORT`; loopback only, `--offline`, asleep when idle).
+  `stop voice` looks for `--port N --alias voice-`, so keep those together.
 - `templates/`: chat templates a preset passes with `--chat-template-file` when the one inside
   a model file needs a correction. Each file says at its top where it came from, what was
   changed, and when it can be deleted.

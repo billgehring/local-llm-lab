@@ -42,6 +42,8 @@
 #     ./llm.sh image                    ComfyUI: the server that makes pictures (the texting app
 #                                       sends it jobs). "image install" and "image download" set
 #                                       it up; "image models" lists its files. See cmd_image()
+#     ./llm.sh voice say|hear           speech for the texting app's voice notes: words to sound, and
+#                                       sound to words ("voice download" first, one time)
 #     a browser at http://127.0.0.1:8080   llama.cpp only: llama-server's own chat page. It uses
 #                                       the preset's settings (SSH tunnel: bottom of this file)
 #
@@ -136,6 +138,12 @@ Comfy-Org/Krea-2 text_encoders/qwen3vl_4b_int8_convrot.safetensors
 Comfy-Org/Krea-2 vae/qwen_image_vae.safetensors"
 # What "image files" and "image get" accept as a repository and as a file in it. Letters, digits,
 # dot, dash and underscore only: these words end up in a web address and in a file name.
+# Voices (cmd_voice): two small llama-servers of their own, beside the chat model's.
+VOICE_SAY_PORT=8181         # the one that speaks: words in, sound out
+VOICE_HEAR_PORT=8182        # the one that listens: sound in, words out
+VOICE_IDLE=600              # seconds without work after which each gives its memory back
+VOICE_SAY="ggml-org/VoxCPM2-GGUF VoxCPM2-BF16.gguf mmproj-VoxCPM2-BF16.gguf"                              # 5.0 GB, Apache 2.0
+VOICE_HEAR="ggml-org/Qwen3-ASR-0.6B-GGUF Qwen3-ASR-0.6B-Q8_0.gguf mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"        # 1.0 GB, Apache 2.0
 COMFY_REPO_OK='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
 COMFY_FILE_OK='^[A-Za-z0-9][A-Za-z0-9._/-]*[.]safetensors$'
 # Civitai (https://civitai.com): the other large site for image models and add-ons. "image get
@@ -1154,6 +1162,12 @@ cmd_status() {
     if comfy_up; then echo "  ComfyUI     UP at http://127.0.0.1:$COMFY_PORT (graphics card $COMFY_GPU)"
     else echo "  ComfyUI     not running                      start:  $0 image"; fi
   fi
+  # --- the two speech servers (listed only while they run)
+  local part port
+  for part in say hear; do
+    port=$VOICE_SAY_PORT; [[ $part == hear ]] && port=$VOICE_HEAR_PORT
+    curl -s -m 2 -o /dev/null "http://127.0.0.1:$port/health" && echo "  voice $part   UP at http://127.0.0.1:$port   (unloads its model when idle)"
+  done
   # --- SillyTavern (a front end: listed only when it is installed)
   if [[ -f "$TAVERN_DIR/server.js" ]] || tavern_up; then
     echo
@@ -1226,6 +1240,11 @@ stop_image() {       # matches only a ComfyUI started by "llm.sh image" (it pass
   fi
 }
 
+stop_voice() {       # matches only the two servers started by "llm.sh voice"
+  pkill -f "llama-server.*--port ($VOICE_SAY_PORT|$VOICE_HEAR_PORT) --alias voice-" 2>/dev/null || return 1
+  echo "Voices:     stopped (ports $VOICE_SAY_PORT and $VOICE_HEAR_PORT)"
+}
+
 stop_tavern() {      # matches only a SillyTavern started by "llm.sh tavern" (it passes --port)
   if pkill -INT -f "server.js --port $TAVERN_PORT" 2>/dev/null; then
     echo "SillyTavern: stopped (port $TAVERN_PORT)"
@@ -1238,7 +1257,7 @@ stop_tavern() {      # matches only a SillyTavern started by "llm.sh tavern" (it
 
 cmd_stop() {
   #   ./llm.sh stop             everything that holds a model (the list below)
-  #   ./llm.sh stop ollama      just one backend: llama, ollama, lmstudio, mlx, studio or image
+  #   ./llm.sh stop ollama      just one backend: llama, ollama, lmstudio, mlx, studio, image or voice
   #   ./llm.sh stop tavern      SillyTavern. Plain "stop" leaves it running: it uses no GPU
   #                             memory, and its page simply reconnects when a model is back.
   local any=1
@@ -1250,14 +1269,16 @@ cmd_stop() {
     studio)   stop_studio   && any=0 ;;
     tavern)   stop_tavern   && any=0 ;;
     image)    stop_image    && any=0 ;;
+    voice)    stop_voice    && any=0 ;;
     all)
       stop_llama    && any=0
       stop_ollama   && any=0
       stop_lmstudio && any=0
       stop_mlx      && any=0
       stop_studio   && any=0
-      stop_image    && any=0 ;;
-    *) echo "usage: $0 stop [llama|ollama|lmstudio|mlx|studio|image|tavern]     (no name = everything holding a model)"; exit 1 ;;
+      stop_image    && any=0
+      stop_voice    && any=0 ;;
+    *) echo "usage: $0 stop [llama|ollama|lmstudio|mlx|studio|image|voice|tavern]     (no name = everything holding a model)"; exit 1 ;;
   esac
   [[ $any == 0 ]] || echo "Nothing to stop."
   return 0
@@ -1684,6 +1705,53 @@ cmd_image() {
     >"$log" 2>&1
 }
 
+cmd_voice() {
+  # Speech, both ways, with llama-server and two small models. A program (the texting app) asks
+  # them; nobody types into them here.
+  #   ./llm.sh voice download    one time: fetch the model files (about 6 GB)
+  #   ./llm.sh voice say         start the one that speaks (VoxCPM2). It invents a voice from a
+  #                              description in brackets, "(a low, warm voice)Hello", or goes on in the
+  #                              voice of a sound clip it is given. It runs on the graphics card with
+  #                              the most free memory and takes about 8 GB of it.
+  #   ./llm.sh voice hear        start the one that listens (Qwen3-ASR 0.6B). It runs on the processor.
+  #   ./llm.sh stop voice        stop both
+  # Each stays in this window until Ctrl-C. After $VOICE_IDLE seconds without work it unloads its
+  # model by itself and loads it again when it is asked for something.
+  # Both answer on 127.0.0.1 only and never go online (--offline). llama-server does not write what
+  # is said into its log, at the level of detail used here.
+  local part="${1:-}" repo model extra port server snap card=() where hf
+  case "$part" in
+    download)
+      hf=$(find_hf) || exit 1
+      for part in "$VOICE_SAY" "$VOICE_HEAR"; do
+        read -r repo model extra <<<"$part"
+        echo ">> $repo"
+        HF_HUB_DISABLE_TELEMETRY=1 "$hf" download "$repo" "$model" "$extra" >/dev/null 2>&1 || echo "   !! that download failed; run this again to continue it"
+      done
+      return ;;
+    say)  read -r repo model extra <<<"$VOICE_SAY";  port=$VOICE_SAY_PORT ;;
+    hear) read -r repo model extra <<<"$VOICE_HEAR"; port=$VOICE_HEAR_PORT ;;
+    *) echo "usage: $0 voice say|hear|download"; exit 1 ;;
+  esac
+  if curl -s -m 2 -o /dev/null "http://127.0.0.1:$port/health"; then echo ">> Port $port already answers: 'voice $part' is running."; return; fi
+  server=$(find_bin llama-server) || { echo "llama-server wasn't found."; exit 1; }
+  snap=$(ls -d "$HF_HOME/hub/models--${repo//\//--}/snapshots"/*/ 2>/dev/null | while read -r d; do [[ -e "$d$model" && -e "$d$extra" ]] && echo "$d"; done | tail -1)
+  [[ -n "$snap" ]] || { echo "Its model files are not here yet:  $0 voice download"; exit 1; }
+  if [[ $part == say && $PLATFORM == linux ]]; then
+    # Cards counted as nvidia-smi counts them, so that the freest one is the one it names.
+    where=$(nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits 2>/dev/null | sort -t, -k2 -n -r | head -1 | cut -d, -f1)
+    card=(CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="${where:-0}")
+    set -- -ngl all -c 2048
+  elif [[ $part == say ]]; then set -- -ngl all -c 2048
+  else card=(CUDA_VISIBLE_DEVICES=""); set -- -ngl 0 -c 4096; fi
+  mkdir -p "$LOG_DIR"
+  echo ">> voice $part: $model at http://127.0.0.1:$port. Ctrl-C here stops it."
+  # "--host 127.0.0.1 --port N --alias voice-..." in this order: "stop voice" looks for them.
+  exec env "${card[@]}" "$server" -m "$snap$model" -mm "$snap$extra" \
+    --host 127.0.0.1 --port "$port" --alias "voice-$part" "$@" -np 1 \
+    --offline --no-webui --sleep-idle-seconds "$VOICE_IDLE" >"$LOG_DIR/voice-$part.log" 2>&1
+}
+
 cmd_tavern() {
   # SillyTavern (https://docs.sillytavern.app): a chat page in the browser, built for long
   # conversations with a character. It does not load a model. Like chat.py, it sends your
@@ -1914,6 +1982,7 @@ case "${1:-help}" in
   studio)  shift; cmd_studio "$@" ;;
   tavern)  cmd_tavern ;;
   image)   shift; cmd_image "$@" ;;
+  voice)   shift; cmd_voice "$@" ;;
   uchat)   shift; cmd_uchat "$@" ;;
   presets) cmd_presets ;;
   update-llama) shift; cmd_update_llama "$@" ;;

@@ -378,6 +378,21 @@ Ollama model that loads will be squeezed or fall back to the CPU (or the reverse
 - To run two models side by side, give each its own GPU:
   `CUDA_VISIBLE_DEVICES=1 ./llm.sh serve small` (change `PORT` too).
 
+### Voices: speech beside the chat model
+Two small models, each in a llama-server of its own. The texting app starts them and uses them
+for voice notes; nobody types into them here.
+
+```bash
+./llm.sh voice download    # one time: the model files, about 6 GB, into the Hugging Face cache
+./llm.sh voice say         # VoxCPM2: words in, sound out (port 8181), on the card with the most free memory
+./llm.sh voice hear        # Qwen3-ASR 0.6B: sound in, words out (port 8182), on the processor
+./llm.sh stop voice        # stop both
+```
+
+`voice say` takes about 8 GB while it works. Each server unloads its model after ten idle
+minutes (`VOICE_IDLE`) and loads it again when asked for something. Both answer on this
+machine only and are started with `--offline`.
+
 ### Pictures: ComfyUI beside the chat model
 `./llm.sh image` starts [ComfyUI](https://github.com/Comfy-Org/ComfyUI), a server that makes
 pictures with image models the way llama-server makes text. Nobody types into it here: the
