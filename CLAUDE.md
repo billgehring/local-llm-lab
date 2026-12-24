@@ -49,6 +49,15 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
   `voice say` and `voice hear` start two small llama-servers for the texting app's voice notes
   (ports `VOICE_SAY_PORT`, `VOICE_HEAR_PORT`; loopback only, `--offline`, asleep when idle).
   `stop voice` looks for `--port N --alias voice-`, so keep those together.
+  `voice breeze` and `voice chatterbox` are two more models that speak, for the app's
+  comparison. They are Python programs: `voice install <name>` puts each into
+  `$VOICE_DIR/<name>` (a venv made with uv, pinned versions in `VOICE_*_NEEDS`; Breeze also
+  its maker's code at `VOICE_BREEZE_COMMIT`), and `voice_server.py` runs it: a listener
+  that loads nothing, plus a worker that holds the model and is killed when idle. Its
+  rules: `HOST` is `127.0.0.1` in the code, the worker runs with `HF_HUB_OFFLINE=1`,
+  and after loading the worker's output goes to `/dev/null`, so that no library can put
+  words into a log. Errors are reported by their kind only. `stop voice` looks for
+  `voice_server.py <name> --model`; keep that order. `voice engines` is read by the app.
 - `templates/`: chat templates a preset passes with `--chat-template-file` when the one inside
   a model file needs a correction. Each file says at its top where it came from, what was
   changed, and when it can be deleted.
@@ -64,6 +73,8 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
   their layout.
 - `chat.py`: a streaming terminal client for any OpenAI-compatible server. Reads llama-server's
   `timings` for speed stats, and estimates them for other servers.
+- `voice_server.py`: the server for speech models that are Python programs (see `cmd_voice`). The
+  listening side uses the standard library only; the worker uses the model's own venv.
 - `config.local.sh`: per-machine overrides (from `config.local.sh.example`). Git-ignored.
 - `README.md`: the user-facing how-to. Update it when behavior or commands change.
 
@@ -82,7 +93,7 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
 
 ## Checking changes
 ```bash
-bash -n llm.sh && python3 -c "import ast; ast.parse(open('chat.py').read())"
+bash -n llm.sh && python3 -c "import ast; [ast.parse(open(f).read()) for f in ('chat.py', 'voice_server.py')]"
 ./llm.sh presets; ./llm.sh status; ./llm.sh models
 ./llm.sh serve small            # in one pane; then:
 ./llm.sh ask "Say hi"           # and ./llm.sh stop

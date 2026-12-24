@@ -4,6 +4,7 @@
 |---|---|
 | `llm.sh` | The one script for everything: loads a model with llama.cpp, Ollama, LM Studio, MLX or Unsloth, chats with it, benchmarks, lists and finds models. Run `./llm.sh` with no arguments for the command list. Commented-out options are inside it. |
 | `chat.py` | Terminal chat client. Works with **any** OpenAI-compatible server (llama-server, Ollama, LM Studio, vLLM...). |
+| `voice_server.py` | Runs the speech models that are Python programs (Breeze TTS 2, Chatterbox Turbo) for the texting app. Started by `llm.sh voice breeze` and `llm.sh voice chatterbox`. |
 | `config.local.sh` | This machine's settings (model cache folder, default preset...). Copy it from `config.local.sh.example`. Not committed to git. |
 | `CLAUDE.md` | Notes for Claude Code (and humans) about the project's rules, including the privacy rules. |
 | `logs/` | One log per `llm.sh serve` run. Not committed. |
@@ -392,6 +393,36 @@ for voice notes; nobody types into them here.
 `voice say` takes about 8 GB while it works. Each server unloads its model after ten idle
 minutes (`VOICE_IDLE`) and loads it again when asked for something. Both answer on this
 machine only and are started with `--offline`.
+
+**Two more models that speak**, so that the texting app can compare them with VoxCPM2 (its
+Settings screen, "Voice notes"). They are Python programs and cannot run in llama-server, so
+each gets a folder of its own under `~/voice-engines` (`VOICE_DIR`) and runs behind
+`voice_server.py`, which answers at the same kind of address:
+
+```bash
+./llm.sh voice install breeze       # one time: Breeze TTS 2, about 13 GB in all
+./llm.sh voice install chatterbox   # one time: Chatterbox Turbo, about 10 GB in all
+./llm.sh voice breeze               # port 8183; the model loads with the first request
+./llm.sh voice chatterbox           # port 8184
+./llm.sh voice engines              # which of the three are set up, one name a line
+./llm.sh stop voice                 # stops these too
+```
+
+| | licence | card memory | work for a second of sound | can it invent a voice? |
+|---|---|---|---|---|
+| VoxCPM2 | Apache 2.0 | 8 GB | 0.6 to 0.7 s | yes, from a description |
+| Breeze TTS 2 | weights: research and **non-commercial** use only | 16 GB | about 2 s | yes, from a description |
+| Chatterbox Turbo | MIT | 3 GB | 0.4 s | no: it goes on from a clip |
+
+Measured on the two RTX 8000 cards on 24 Dec 2026. Breeze is made for newer cards: its maker
+loads it with "bfloat16" numbers, which these cards do not have. `VOICE_BREEZE_NUMBERS` in
+`llm.sh` says what was tried (`float32` is the setting; `float16` does not work at all). Every
+clip Chatterbox makes carries its maker's watermark, which cannot be heard.
+
+The model is held by a second copy of `voice_server.py` (the "worker"), started on the card
+with the most free memory and stopped after `VOICE_IDLE` quiet seconds, which gives back all
+of its memory. Like the others: this machine only, never online once installed, and no words
+in any log.
 
 ### Pictures: ComfyUI beside the chat model
 `./llm.sh image` starts [ComfyUI](https://github.com/Comfy-Org/ComfyUI), a server that makes

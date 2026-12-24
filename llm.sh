@@ -44,6 +44,8 @@
 #                                       it up; "image models" lists its files. See cmd_image()
 #     ./llm.sh voice say|hear           speech for the texting app's voice notes: words to sound, and
 #                                       sound to words ("voice download" first, one time)
+#     ./llm.sh voice breeze|chatterbox  two more models that speak, to compare with the first
+#                                       ("voice install breeze" or "... chatterbox" first, one time)
 #     a browser at http://127.0.0.1:8080   llama.cpp only: llama-server's own chat page. It uses
 #                                       the preset's settings (SSH tunnel: bottom of this file)
 #
@@ -144,6 +146,26 @@ VOICE_HEAR_PORT=8182        # the one that listens: sound in, words out
 VOICE_IDLE=600              # seconds without work after which each gives its memory back
 VOICE_SAY="ggml-org/VoxCPM2-GGUF VoxCPM2-BF16.gguf mmproj-VoxCPM2-BF16.gguf"                              # 5.0 GB, Apache 2.0
 VOICE_HEAR="ggml-org/Qwen3-ASR-0.6B-GGUF Qwen3-ASR-0.6B-Q8_0.gguf mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"        # 1.0 GB, Apache 2.0
+# Two more that speak, to compare with VoxCPM2. They are Python programs and cannot run in
+# llama-server: each has a folder of its own under VOICE_DIR ("voice install <name>") and is
+# put behind the same kind of address by voice_server.py, which has the details.
+VOICE_DIR="$HOME/voice-engines"
+VOICE_BREEZE_PORT=8183
+VOICE_CHATTERBOX_PORT=8184
+VOICE_BREEZE_REPO="BreezeBlue/Breeze-TTS-2"       # 7.2 GB. Its weights are for research and NON-COMMERCIAL use only
+VOICE_BREEZE_CODE="https://github.com/breezeblue-ai/breeze-tts.git"    # the maker's code, Apache 2.0 ...
+VOICE_BREEZE_COMMIT=a43d19e718b322e1cb3b2aa66f6d37d7945f4b21          # ... at the commit that was tried here
+VOICE_BREEZE_NEEDS="torch==2.9.1 torchaudio==2.9.1 qwen-tts==0.1.1 transformers==4.57.3 huggingface-hub>=0.34 numpy>=2.0 soundfile>=0.13"
+# The kind of numbers Breeze calculates with. Measured on the two RTX 8000 cards (24 Dec 2026):
+#   float32   16 GB, about 2 s of work for a second of sound, told how to say it or not
+#   bfloat16   8 GB (the maker's own choice), the same speed plain, but 5.5 s for a second of
+#             sound when it is told how to say it: these cards have no bfloat16 of their own
+#   float16   does not work: the numbers overflow and the clip fails
+# auto = float32 when the freest card has 18 GB to spare at the moment the model is loaded,
+# bfloat16 when it has not. Or name one of the two to have it always.
+VOICE_BREEZE_NUMBERS=auto
+VOICE_CHATTERBOX_REPO="ResembleAI/chatterbox-turbo"   # 3.8 GB, MIT. About 3 GB of a card while it works
+VOICE_CHATTERBOX_NEEDS="chatterbox-tts==0.1.7 setuptools<81"   # setuptools: its watermark part needs pkg_resources
 COMFY_REPO_OK='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
 COMFY_FILE_OK='^[A-Za-z0-9][A-Za-z0-9._/-]*[.]safetensors$'
 # Civitai (https://civitai.com): the other large site for image models and add-ons. "image get
@@ -1164,8 +1186,8 @@ cmd_status() {
   fi
   # --- the two speech servers (listed only while they run)
   local part port
-  for part in say hear; do
-    port=$VOICE_SAY_PORT; [[ $part == hear ]] && port=$VOICE_HEAR_PORT
+  for part in say hear breeze chatterbox; do
+    port=$(voice_port "$part")
     curl -s -m 2 -o /dev/null "http://127.0.0.1:$port/health" && echo "  voice $part   UP at http://127.0.0.1:$port   (unloads its model when idle)"
   done
   # --- SillyTavern (a front end: listed only when it is installed)
@@ -1240,9 +1262,34 @@ stop_image() {       # matches only a ComfyUI started by "llm.sh image" (it pass
   fi
 }
 
-stop_voice() {       # matches only the two servers started by "llm.sh voice"
-  pkill -f "llama-server.*--port ($VOICE_SAY_PORT|$VOICE_HEAR_PORT) --alias voice-" 2>/dev/null || return 1
-  echo "Voices:     stopped (ports $VOICE_SAY_PORT and $VOICE_HEAR_PORT)"
+voice_port() {       # the port of one of the speech servers
+  case "$1" in
+    say) echo "$VOICE_SAY_PORT" ;; hear) echo "$VOICE_HEAR_PORT" ;;
+    breeze) echo "$VOICE_BREEZE_PORT" ;; chatterbox) echo "$VOICE_CHATTERBOX_PORT" ;;
+  esac
+}
+
+voice_files() {      # the folder in the Hugging Face cache with a Python speech model's files, if it is all there
+  local repo snap
+  case "$1" in
+    breeze)     repo=$VOICE_BREEZE_REPO ;;
+    chatterbox) repo=$VOICE_CHATTERBOX_REPO ;;
+    *) return 1 ;;
+  esac
+  snap=$(ls -d "$HF_HOME/hub/models--${repo//\//--}/snapshots"/*/ 2>/dev/null | tail -1)
+  [[ -n "$snap" && -x "$VOICE_DIR/$1/.venv/bin/python" ]] || return 1
+  [[ $1 != breeze || ( -f "$VOICE_DIR/breeze/code/infer.py" && -f "${snap}model.safetensors.index.json" ) ]] || return 1
+  [[ $1 != chatterbox || -f "${snap}t3_turbo_v1.safetensors" ]] || return 1
+  echo "$snap"
+}
+
+stop_voice() {       # matches only the servers started by "llm.sh voice"
+  local any=1
+  pkill -f "llama-server.*--port ($VOICE_SAY_PORT|$VOICE_HEAR_PORT) --alias voice-" 2>/dev/null && any=0
+  # voice_server.py and the copy of itself that holds the model ("--worker")
+  pkill -f "voice_server\.py (--worker )?(breeze|chatterbox) --model " 2>/dev/null && any=0
+  [[ $any == 0 ]] || return 1
+  echo "Voices:     stopped (ports $VOICE_SAY_PORT, $VOICE_HEAR_PORT, $VOICE_BREEZE_PORT and $VOICE_CHATTERBOX_PORT)"
 }
 
 stop_tavern() {      # matches only a SillyTavern started by "llm.sh tavern" (it passes --port)
@@ -1719,8 +1766,60 @@ cmd_voice() {
   # model by itself and loads it again when it is asked for something.
   # Both answer on 127.0.0.1 only and never go online (--offline). llama-server does not write what
   # is said into its log, at the level of detail used here.
-  local part="${1:-}" repo model extra port server snap card=() where hf
+  #
+  # Two more models that speak, to compare with VoxCPM2 (the texting app has a screen for that):
+  #   ./llm.sh voice install breeze       one time: Breeze TTS 2, about 13 GB in all. Its weights are
+  #                                       for research and non-commercial use only.
+  #   ./llm.sh voice install chatterbox   one time: Chatterbox Turbo (MIT), about 10 GB in all
+  #   ./llm.sh voice breeze               start one (ports $VOICE_BREEZE_PORT and $VOICE_CHATTERBOX_PORT). The model
+  #   ./llm.sh voice chatterbox           is loaded with the first request, on the freest card.
+  #   ./llm.sh voice engines              which of the three are ready here, one name a line
+  # They are Python programs, each with its own folder under $VOICE_DIR, run by voice_server.py
+  # (read its first lines). Same rules: 127.0.0.1 only, never online once installed, no words kept.
+  local part="${1:-}" repo model extra port server snap card=() where hf name py
   case "$part" in
+    install)
+      name="${2:-}"; py="$VOICE_DIR/$name/.venv/bin/python"
+      [[ $name == breeze || $name == chatterbox ]] || { echo "usage: $0 voice install breeze|chatterbox"; exit 1; }
+      [[ $PLATFORM == linux ]] || { echo "These two need an NVIDIA graphics card, so Linux: voice_server.py loads them with CUDA."; exit 1; }
+      command -v uv >/dev/null || { echo "This needs uv (https://docs.astral.sh/uv/), which installs Python programs."; exit 1; }
+      hf=$(find_hf) || exit 1
+      mkdir -p "$VOICE_DIR/$name"
+      if [[ $name == breeze ]]; then
+        echo ">> The maker's code, into $VOICE_DIR/breeze/code"
+        [[ -d "$VOICE_DIR/breeze/code/.git" ]] || git clone -q "$VOICE_BREEZE_CODE" "$VOICE_DIR/breeze/code" || exit 1
+        git -C "$VOICE_DIR/breeze/code" checkout -q "$VOICE_BREEZE_COMMIT" || { echo "   that commit is not there: git -C $VOICE_DIR/breeze/code fetch"; exit 1; }
+        echo ">> What it needs (PyTorch among it: several GB), into $VOICE_DIR/breeze/.venv"
+        [[ -x "$py" ]] || uv venv -q --python 3.12 "$VOICE_DIR/breeze/.venv" || exit 1
+        # shellcheck disable=SC2086   # a list of packages, split on purpose
+        uv pip install -q --python "$py" $VOICE_BREEZE_NEEDS || exit 1
+        repo=$VOICE_BREEZE_REPO; set -- --exclude "assets/*"
+      else
+        echo ">> Chatterbox and what it needs (PyTorch among it: several GB), into $VOICE_DIR/chatterbox/.venv"
+        [[ -x "$py" ]] || uv venv -q --python 3.11 "$VOICE_DIR/chatterbox/.venv" || exit 1
+        # shellcheck disable=SC2086
+        uv pip install -q --python "$py" $VOICE_CHATTERBOX_NEEDS || exit 1
+        repo=$VOICE_CHATTERBOX_REPO; set --
+      fi
+      echo ">> The model's files: $repo"
+      HF_HUB_DISABLE_TELEMETRY=1 "$hf" download "$repo" "$@" >/dev/null 2>&1 || { echo "   !! that download failed; run this again to continue it"; exit 1; }
+      voice_files "$name" >/dev/null && echo ">> Ready:  $0 voice $name" || { echo "   !! something is still missing"; exit 1; }
+      return ;;
+    engines)
+      read -r repo model extra <<<"$VOICE_SAY"
+      ls "$HF_HOME/hub/models--${repo//\//--}/snapshots"/*/"$model" >/dev/null 2>&1 && echo voxcpm2
+      for name in breeze chatterbox; do voice_files "$name" >/dev/null && echo "$name"; done
+      return 0 ;;
+    breeze|chatterbox)
+      port=$(voice_port "$part")
+      if curl -s -m 2 -o /dev/null "http://127.0.0.1:$port/health"; then echo ">> Port $port already answers: 'voice $part' is running."; return; fi
+      snap=$(voice_files "$part") || { echo "It is not installed yet:  $0 voice install $part"; exit 1; }
+      mkdir -p "$LOG_DIR"
+      echo ">> voice $part at http://127.0.0.1:$port. Ctrl-C here stops it."
+      # "voice_server.py <name> --model" in this order: "stop voice" looks for it.
+      exec "$VOICE_DIR/$part/.venv/bin/python" "$SCRIPT_DIR/voice_server.py" "$part" --model "$snap" \
+        --code "$VOICE_DIR/$part/code" --numbers "$VOICE_BREEZE_NUMBERS" --port "$port" --idle "$VOICE_IDLE" \
+        >"$LOG_DIR/voice-$part.log" 2>&1 ;;
     download)
       hf=$(find_hf) || exit 1
       for part in "$VOICE_SAY" "$VOICE_HEAR"; do
@@ -1731,7 +1830,7 @@ cmd_voice() {
       return ;;
     say)  read -r repo model extra <<<"$VOICE_SAY";  port=$VOICE_SAY_PORT ;;
     hear) read -r repo model extra <<<"$VOICE_HEAR"; port=$VOICE_HEAR_PORT ;;
-    *) echo "usage: $0 voice say|hear|download"; exit 1 ;;
+    *) echo "usage: $0 voice say|hear|download     (the others: voice install breeze|chatterbox, voice breeze|chatterbox, voice engines)"; exit 1 ;;
   esac
   if curl -s -m 2 -o /dev/null "http://127.0.0.1:$port/health"; then echo ">> Port $port already answers: 'voice $part' is running."; return; fi
   server=$(find_bin llama-server) || { echo "llama-server wasn't found."; exit 1; }
