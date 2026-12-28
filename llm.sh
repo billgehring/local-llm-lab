@@ -1490,6 +1490,7 @@ comfy_folder() {    # "image get"'s word for a kind of file -> the folder ComfyU
     checkpoint) echo checkpoints ;;        # a model in ONE file: picture model, text reader and decoder together
     encoder)    echo text_encoders ;;      # the part that reads the words (a "text encoder" or "CLIP")
     vae)        echo vae ;;                # the part that turns the model's result into a picture
+    sound)      echo audio_encoders ;;     # the part that listens to a sound file, for a video model that moves a mouth to it
     *)          return 1 ;;
   esac
 }
@@ -1711,8 +1712,8 @@ cmd_image() {
         return
       fi
       if [[ -z "$folder" || ! "$repo" =~ $COMFY_REPO_OK || ! "$file" =~ $COMFY_FILE_OK || "$file" == *..* ]]; then
-        echo "usage: $0 image get lora|model|checkpoint|encoder|vae <owner/Repo> <path/in/the/repo.safetensors>"
-        echo "       $0 image get lora|model|checkpoint|encoder|vae civitai <model version number>"; exit 1
+        echo "usage: $0 image get lora|model|checkpoint|encoder|vae|sound <owner/Repo> <path/in/the/repo.safetensors>"
+        echo "       $0 image get lora|model|checkpoint|encoder|vae|sound civitai <model version number>"; exit 1
       fi
       [[ -d "$COMFY_DIR/models" ]] || { echo "ComfyUI isn't installed in $COMFY_DIR:  $0 image install"; exit 1; }
       hf=$(find_hf) || exit 1

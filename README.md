@@ -452,6 +452,7 @@ folders it belongs in:
 | `checkpoint` | `checkpoints` | A model in one file (Stable Diffusion XL and the models built on it). |
 | `encoder` | `text_encoders` | The part that reads the words, for a three-part model. |
 | `vae` | `vae` | The part that turns the result into a picture, for a three-part model. |
+| `sound` | `audio_encoders` | The part that listens to a sound file, for a video model that moves a mouth to a voice. |
 
 `image card` prints what a file's maker wrote about it: the page ("model card") of a
 Hugging Face repository, or the description of a model version on Civitai with the HTML
