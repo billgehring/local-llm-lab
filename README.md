@@ -124,6 +124,7 @@ have GGUF conversions uploaded by someone. Search:
 ```bash
 ./llm.sh find gemma-4            # any uploader
 ./llm.sh find qwen unsloth       # only uploads by "unsloth"
+./llm.sh find --new "gemma roleplay"   # several words in quotes; --new: newest first, --liked: most liked first
 ```
 Or browse https://huggingface.co/models?library=gguf&sort=trending
 

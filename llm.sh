@@ -56,7 +56,8 @@
 #                                       SillyTavern, "stop image" just ComfyUI
 #     ./llm.sh presets                  the llama.cpp presets: name, model, context size, notes
 #     ./llm.sh models                   every model on disk, in all three stores, with sizes
-#     ./llm.sh find <words>             search Hugging Face for GGUF models
+#     ./llm.sh find <words>             search Hugging Face for GGUF models (--new: newest first,
+#                                       --liked: most liked first; several words go in quotes)
 #     ./llm.sh quants <repo>            list a repo's quants and their sizes
 #     ./llm.sh download <repo>[:QUANT]  download a model into the Hugging Face cache, without
 #                                       starting a server (add --dry-run to see sizes first)
@@ -1013,12 +1014,32 @@ cmd_models() {
 
 cmd_find() {
   # Search Hugging Face for GGUF models.  e.g.  llm.sh find gemma   |  llm.sh find qwen unsloth
+  # Several words go in quotes:  llm.sh find "gemma roleplay"   (every word must be in the name)
+  #   --new     newest first (by the day the repo was made); the default is most downloaded first
+  #   --liked   most liked first
+  #   --tsv     for programs (the texting app's "Find a model"): one repo a line, with tabs
+  #             between downloads, likes, the day it was made, and the name
+  local sort=downloads tsv=0
+  while [[ "${1:-}" == --* ]]; do
+    case "$1" in
+      --new)   sort=createdAt ;;
+      --liked) sort=likes ;;
+      --tsv)   tsv=1 ;;
+      *) echo "usage: $0 find [--new|--liked] [--tsv] <words> [author]"; exit 1 ;;
+    esac
+    shift
+  done
   local q="${1:-}" author="${2:-}"
-  local url="https://huggingface.co/api/models?search=${q}%20GGUF&sort=downloads&direction=-1&limit=25"
-  [[ -n "$author" ]] && url+="&author=$author"
   need_jq
-  curl -s "$url" | jq -r '.[] | select(.id|test("GGUF";"i")) | "\(.downloads)\t\(.id)"' \
-    | awk -F'\t' 'BEGIN{printf "%12s  %s\n","downloads","repo"} {printf "%12s  %s\n",$1,$2}'
+  # @uri makes the words safe inside a web address (a space becomes %20, and so on).
+  local url="https://huggingface.co/api/models?search=$(jq -rn --arg q "$q GGUF" '$q|@uri')&sort=${sort}&direction=-1&limit=25"
+  [[ -n "$author" ]] && url+="&author=$(jq -rn --arg a "$author" '$a|@uri')"
+  if (( tsv )); then
+    curl -s "$url" | jq -r '.[] | select(.id|test("GGUF";"i")) | "\(.downloads)\t\(.likes)\t\((.createdAt // "")[0:10])\t\(.id)"'
+    return
+  fi
+  curl -s "$url" | jq -r '.[] | select(.id|test("GGUF";"i")) | "\(.downloads)\t\(.likes)\t\((.createdAt // "")[0:10])\t\(.id)"' \
+    | awk -F'\t' 'BEGIN{printf "%12s %7s  %-10s  %s\n","downloads","likes","made","repo"} {printf "%12s %7s  %-10s  %s\n",$1,$2,$3,$4}'
   echo "Next: llm.sh quants <repo>   to see which quants exist and how big they are"
 }
 
