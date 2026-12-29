@@ -31,7 +31,7 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
 
 ## Layout
 - `llm.sh`: the entry point (`serve`, `chat`, `ask`, `cli`, `bench`, `models`, `find`, `quants`,
-  `status`, `stop`, `studio`, `tavern`, `image`, `voice`, `uchat`, `presets`, `update-llama`, `help`). `serve` takes a backend as its first
+  `status`, `stop`, `studio`, `tavern`, `image`, `voice`, `face`, `uchat`, `presets`, `update-llama`, `help`). `serve` takes a backend as its first
   word (`ollama`, `lmstudio`, `mlx`; anything else is a llama.cpp preset). `chat` and `ask` find
   the backend that has a model loaded (`detect_backend()`); `status` and `stop` cover all of them.
   `studio <preset>` starts Unsloth Studio with a preset (`unsloth studio run`, which renames a few
@@ -58,6 +58,21 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
   and after loading the worker's output goes to `/dev/null`, so that no library can put
   words into a log. Errors are reported by their kind only. `stop voice` looks for
   `voice_server.py <name> --model`; keep that order. `voice engines` is read by the app.
+  `face` starts the model that draws a talking face for the texting app's calls (SoulX-FlashHead
+  Lite; asked for by the owner on 29 Dec 2026, after a trial outside both repositories). It is
+  the one thing here that runs somebody else's Python code on the graphics cards with the
+  owner's pictures, so its rules are strict. The maker's code runs only inside `face_box`
+  (bubblewrap): its own folder `$FACE_DIR`, `/usr` and `/etc` read-only, the nvidia devices, and
+  **no network** (`face_box nonet`; only `face install` gets `net`, and nothing of the owner's,
+  no key and no account, is inside the box then). It is asked through a socket file
+  (`$FACE_DIR/run/face.sock`, made with umask 077), never a port; `face where` prints that path
+  for the app and must print nothing else. `face_server.py` holds the picture and the sound in
+  memory only: it writes no file, and its log gets "ready" and the KIND of an error, never a
+  line from the maker's code about what it was given. The code is pinned (`FACE_COMMIT`,
+  `face_needs.txt`): to take a newer commit, read what changed first. `stop face` looks for
+  `face_server.py --socket`; keep that order. `card_of` reads a process's `CUDA_VISIBLE_DEVICES`
+  (a sleeping llama-server holds no card memory, so nvidia-smi does not show it), and the face
+  and `voice say` avoid each other's card: on one card the face is too slow (README).
 - `templates/`: chat templates a preset passes with `--chat-template-file` when the one inside
   a model file needs a correction. Each file says at its top where it came from, what was
   changed, and when it can be deleted.
@@ -75,6 +90,9 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
   `timings` for speed stats, and estimates them for other servers.
 - `voice_server.py`: the server for speech models that are Python programs (see `cmd_voice`). The
   listening side uses the standard library only; the worker uses the model's own venv.
+- `face_server.py`: the server for the face model (see `cmd_face`), run inside the box with the
+  model's own venv. `face_flashhead.patch` is the two lines changed in the maker's code,
+  `face_needs.txt` the pinned versions.
 - `config.local.sh`: per-machine overrides (from `config.local.sh.example`). Git-ignored.
 - `README.md`: the user-facing how-to. Update it when behavior or commands change.
 
@@ -93,7 +111,7 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
 
 ## Checking changes
 ```bash
-bash -n llm.sh && python3 -c "import ast; [ast.parse(open(f).read()) for f in ('chat.py', 'voice_server.py')]"
+bash -n llm.sh && python3 -c "import ast; [ast.parse(open(f).read()) for f in ('chat.py', 'voice_server.py', 'face_server.py')]"
 ./llm.sh presets; ./llm.sh status; ./llm.sh models
 ./llm.sh serve small            # in one pane; then:
 ./llm.sh ask "Say hi"           # and ./llm.sh stop

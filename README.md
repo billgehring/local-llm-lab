@@ -5,6 +5,7 @@
 | `llm.sh` | The one script for everything: loads a model with llama.cpp, Ollama, LM Studio, MLX or Unsloth, chats with it, benchmarks, lists and finds models. Run `./llm.sh` with no arguments for the command list. Commented-out options are inside it. |
 | `chat.py` | Terminal chat client. Works with **any** OpenAI-compatible server (llama-server, Ollama, LM Studio, vLLM...). |
 | `voice_server.py` | Runs the speech models that are Python programs (Breeze TTS 2, Chatterbox Turbo) for the texting app. Started by `llm.sh voice breeze` and `llm.sh voice chatterbox`. |
+| `face_server.py` | Runs the model that draws a talking face (SoulX-FlashHead Lite) for the texting app's calls. Started by `llm.sh face`, shut in a box with no network. `face_flashhead.patch` and `face_needs.txt` belong to it. |
 | `config.local.sh` | This machine's settings (model cache folder, default preset...). Copy it from `config.local.sh.example`. Not committed to git. |
 | `CLAUDE.md` | Notes for Claude Code (and humans) about the project's rules, including the privacy rules. |
 | `logs/` | One log per `llm.sh serve` run. Not committed. |
@@ -424,6 +425,45 @@ The model is held by a second copy of `voice_server.py` (the "worker"), started 
 with the most free memory and stopped after `VOICE_IDLE` quiet seconds, which gives back all
 of its memory. Like the others: this machine only, never online once installed, and no words
 in any log.
+
+### A face: a portrait that speaks, for the texting app's calls
+One small model (SoulX-FlashHead Lite, Apache 2.0) is given one picture of a face and the
+sound of speech, and draws that face speaking: 24 pictures for every 0.96 seconds of sound,
+512 by 512. The texting app starts it when a call asks for "Video"; nobody types into it here.
+
+```bash
+./llm.sh face install      # one time: its maker's code, a Python of its own, the model (17 GB in all)
+./llm.sh face              # start it; it ends by itself after ten quiet minutes (FACE_IDLE)
+./llm.sh face where        # the socket file a program asks it through (nothing if it is not installed)
+./llm.sh stop face
+```
+
+Everything is in one folder, `~/face-trial/flashhead` (`FACE_DIR`): the maker's code at one
+fixed commit, a Python environment with pinned versions (`face_needs.txt`), the model's files.
+
+**It runs shut in.** The code that draws is its maker's, so `llm.sh` starts it inside
+bubblewrap (`bwrap`): it sees its own folder, the system's programs read-only and the
+graphics cards, and it has **no network at all**. That is also why it has no port. A program
+asks it through a socket file, `~/face-trial/flashhead/run/face.sock`, which only your user
+can open. Only `face install` is let onto the network, to fetch the code and the files, and
+it is given no account and no key. `face_server.py`, which is ours, stands between the
+socket and the model: it takes a picture and sound, hands back pictures, and writes nothing
+of either anywhere, not to a file and not to its log (the log says "ready" and the kind of
+an error).
+
+| | measured on one RTX 8000, 28 and 29 Dec 2026 |
+|---|---|
+| card memory | about 6 GB |
+| start | 30 s to 40 s (the first start ever: about two minutes, while it compiles) |
+| one piece (0.96 s of picture) | 0.52 to 0.55 s when nothing else works on that card |
+| the same, while ComfyUI makes a picture on that card | 1.18 s: slower than it is watched |
+| the same, with the speech model working on that card | 0.9 to 1.0 s (24 to 27 pictures a second, and 25 are needed) |
+
+So it has to have a card to itself while it draws. `llm.sh face` takes the card with the
+most free memory that the speech model (`voice say`) is not on, and `voice say` in turn
+avoids the face's card. The model's maker ships it in "bfloat16" numbers, which these cards
+do slowly (6 pictures a second); `FACE_NUMBERS=float16` and the two changed lines in
+`face_flashhead.patch` are what make it fast here. On a newer card neither should be needed.
 
 ### Pictures: ComfyUI beside the chat model
 `./llm.sh image` starts [ComfyUI](https://github.com/Comfy-Org/ComfyUI), a server that makes
