@@ -120,7 +120,7 @@ class Face:
         self.do_start(None)
         for _ in range(2):
             self.do_piece(b"", self.rate, False)
-        self.face = False
+        self.has_face = False           # no face has been given yet: the grey one was only to warm up
 
     def do_start(self, picture: bytes | None):
         """This picture is the face from now on (None: a grey one, to warm up)."""
@@ -132,7 +132,7 @@ class Face:
         self.theirs.get_cond_image_dict = lambda path, crop: {"her": image}
         self.inference.get_base_data(self.pipeline, cond_image_path_or_dir="her", base_seed=SEED, use_face_crop=False)
         self.heard = [0.0] * self.kept
-        self.face = picture is not None
+        self.has_face = picture is not None
         return self.about
 
     def do_piece(self, sound: bytes, rate: int, fresh: bool) -> list[bytes]:
@@ -180,7 +180,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if urlsplit(self.path).path == "/health":
-            self.say(200, status="ok", ready=self.face.ready, failed=self.face.failed, face=bool(getattr(self.face, "face", False)))
+            self.say(200, status="ok", ready=self.face.ready, failed=self.face.failed, face=bool(getattr(self.face, "has_face", False)))
         else:
             self.say(404, error="not-found")
 
@@ -205,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
                 rate = int(asked.get("rate", "16000"))
                 if not 8000 <= rate <= 48000:
                     return self.say(422, error="bad-rate")
-                if not self.face.face:
+                if not self.face.has_face:
                     return self.say(409, error="no-face")
                 frames = self.face.ask("piece", body, rate, asked.get("fresh") == "1")
                 return self.reply(200, b"".join(struct.pack(">I", len(f)) + f for f in frames), "application/octet-stream",
