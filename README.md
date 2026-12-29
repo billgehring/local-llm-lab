@@ -432,7 +432,7 @@ sound of speech, and draws that face speaking: 24 pictures for every 0.96 second
 512 by 512. The texting app starts it when a call asks for "Video"; nobody types into it here.
 
 ```bash
-./llm.sh face install      # one time: its maker's code, a Python of its own, the model (17 GB in all)
+./llm.sh face install      # one time: its maker's code, a Python of its own, the model (16 GB, two minutes)
 ./llm.sh face              # start it; it ends by itself after ten quiet minutes (FACE_IDLE)
 ./llm.sh face where        # the socket file a program asks it through (nothing if it is not installed)
 ./llm.sh stop face
@@ -454,9 +454,10 @@ an error).
 | | measured on one RTX 8000, 28 and 29 Dec 2026 |
 |---|---|
 | card memory | about 6 GB |
-| start | 30 s to 40 s (the first start ever: about two minutes, while it compiles) |
-| one piece (0.96 s of picture) | 0.52 to 0.55 s when nothing else works on that card |
-| the same, while ComfyUI makes a picture on that card | 1.18 s: slower than it is watched |
+| start | 30 to 37 s (the first start ever: two and a half minutes, while it compiles) |
+| one piece (0.96 s of picture) | 0.54 to 0.57 s when nothing else works on that card (235 pieces) |
+| the same, while the chat model writes (it lies across both cards) | 0.64 to 0.76 s (241 pieces): still ahead |
+| the same, while ComfyUI makes a picture on that card | 1.19 s: slower than it is watched |
 | the same, with the speech model working on that card | 0.9 to 1.0 s (24 to 27 pictures a second, and 25 are needed) |
 
 So it has to have a card to itself while it draws. `llm.sh face` takes the card with the

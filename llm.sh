@@ -171,7 +171,7 @@ VOICE_CHATTERBOX_REPO="ResembleAI/chatterbox-turbo"   # 3.8 GB, MIT. About 3 GB 
 VOICE_CHATTERBOX_NEEDS="chatterbox-tts==0.1.7 setuptools<81"   # setuptools: its watermark part needs pkg_resources
 # A face (cmd_face): the model that draws a talking face for the texting app's calls
 # (SoulX-FlashHead Lite). Everything of it is in ONE folder: its maker's code, a Python of its own
-# and the model's files (17 GB). The code runs shut in a box that sees that folder and the graphics
+# and the model's files (16 GB). The code runs shut in a box that sees that folder and the graphics
 # cards and nothing else, with no network, and is asked through a socket file in the folder, not a
 # port. face_server.py has the details.
 FACE_DIR="$HOME/face-trial/flashhead"   # where the trial of 28 Dec 2026 put it; "face install" makes it if it is not there
@@ -1965,7 +1965,7 @@ cmd_face() {
   # the sound of speech in, the face speaking out, drawn faster than it is watched. A program
   # (the texting app) asks it; nobody types into it here. See the first lines of face_server.py.
   #   ./llm.sh face install     one time: its maker's code, a Python of its own and the model's
-  #                             files, all into $FACE_DIR (17 GB)
+  #                             files, all into $FACE_DIR (16 GB)
   #   ./llm.sh face             start it. It stays in this window until Ctrl-C, and ends by
   #                             itself after $FACE_IDLE seconds without work.
   #   ./llm.sh face where       the socket file a program asks it through (nothing if it is not installed)
