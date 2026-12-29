@@ -46,6 +46,8 @@
 #                                       sound to words ("voice download" first, one time)
 #     ./llm.sh voice breeze|chatterbox  two more models that speak, to compare with the first
 #                                       ("voice install breeze" or "... chatterbox" first, one time)
+#     ./llm.sh face                     the model that draws a talking face for the texting app's
+#                                       calls ("face install" first, one time). See cmd_face()
 #     a browser at http://127.0.0.1:8080   llama.cpp only: llama-server's own chat page. It uses
 #                                       the preset's settings (SSH tunnel: bottom of this file)
 #
@@ -167,6 +169,22 @@ VOICE_BREEZE_NEEDS="torch==2.9.1 torchaudio==2.9.1 qwen-tts==0.1.1 transformers=
 VOICE_BREEZE_NUMBERS=auto
 VOICE_CHATTERBOX_REPO="ResembleAI/chatterbox-turbo"   # 3.8 GB, MIT. About 3 GB of a card while it works
 VOICE_CHATTERBOX_NEEDS="chatterbox-tts==0.1.7 setuptools<81"   # setuptools: its watermark part needs pkg_resources
+# A face (cmd_face): the model that draws a talking face for the texting app's calls
+# (SoulX-FlashHead Lite). Everything of it is in ONE folder: its maker's code, a Python of its own
+# and the model's files (17 GB). The code runs shut in a box that sees that folder and the graphics
+# cards and nothing else, with no network, and is asked through a socket file in the folder, not a
+# port. face_server.py has the details.
+FACE_DIR="$HOME/face-trial/flashhead"   # where the trial of 28 Dec 2026 put it; "face install" makes it if it is not there
+FACE_IDLE=600               # seconds without work after which it ends and gives its memory back (about 6 GB)
+FACE_CODE="https://github.com/Soul-AILab/SoulX-FlashHead"       # the maker's code, Apache 2.0 ...
+FACE_COMMIT=8ca0f753181ec972eb6eff8455638f0878a74317            # ... at the commit that was tried here
+FACE_REPO="Soul-AILab/SoulX-FlashHead-1_3B"     # the model: 7.8 GB with the two parts below, all in the data-only format
+FACE_LISTENER_REPO="facebook/wav2vec2-base-960h"                # the part that reads the sound (Apache 2.0)
+FACE_TORCH="torch==2.7.1 torchvision==0.22.1"                   # the versions the maker names, for CUDA 12.8
+FACE_TORCH_INDEX="https://download.pytorch.org/whl/cu128"
+# The kind of numbers it calculates with. Its makers ship bfloat16, which these cards of 2018 do
+# slowly: 6 pictures a second. float16 gives 50 (25 are needed), and as proper a picture.
+FACE_NUMBERS=float16
 COMFY_REPO_OK='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
 COMFY_FILE_OK='^[A-Za-z0-9][A-Za-z0-9._/-]*[.]safetensors$'
 # Civitai (https://civitai.com): the other large site for image models and add-ons. "image get
@@ -1211,6 +1229,8 @@ cmd_status() {
     port=$(voice_port "$part")
     curl -s -m 2 -o /dev/null "http://127.0.0.1:$port/health" && echo "  voice $part   UP at http://127.0.0.1:$port   (unloads its model when idle)"
   done
+  # --- the face model (listed only while it runs)
+  [[ $PLATFORM == linux ]] && face_up && echo "  face         UP, asked through $FACE_DIR/run/face.sock   (ends by itself when idle)"
   # --- SillyTavern (a front end: listed only when it is installed)
   if [[ -f "$TAVERN_DIR/server.js" ]] || tavern_up; then
     echo
@@ -1313,6 +1333,70 @@ stop_voice() {       # matches only the servers started by "llm.sh voice"
   echo "Voices:     stopped (ports $VOICE_SAY_PORT, $VOICE_HEAR_PORT, $VOICE_BREEZE_PORT and $VOICE_CHATTERBOX_PORT)"
 }
 
+face_ready() {       # is everything of the face model in its folder? (what "face install" puts there)
+  [[ -f "$FACE_DIR/venv/pyvenv.cfg" && -d "$FACE_DIR/python" && -f "$FACE_DIR/code/flash_head/inference.py" \
+     && -f "$FACE_DIR/models/SoulX-FlashHead-1_3B/Model_Lite/diffusion_pytorch_model.safetensors" \
+     && -f "$FACE_DIR/models/SoulX-FlashHead-1_3B/VAE_LTX/diffusion_pytorch_model.safetensors" \
+     && -f "$FACE_DIR/models/wav2vec2-base-960h/model.safetensors" ]]
+}
+
+face_up() {          # does the face program answer on its socket file?
+  [[ -S "$FACE_DIR/run/face.sock" ]] && curl -s -m 2 -o /dev/null --unix-socket "$FACE_DIR/run/face.sock" http://face/health
+}
+
+face_box() {
+  # face_box net|nonet <command...>: run a command SHUT IN. It sees the system's programs
+  # (read-only), the graphics cards and $FACE_DIR, which is /trial inside. Nothing else of this
+  # machine: no home folder, no chats, no keys, no other disk.
+  #   net     it may fetch from the internet (installing and downloading only)
+  #   nonet   it has no network at all, not even this machine's own addresses (running the model)
+  # bubblewrap ("bwrap") does the shutting in; it is part of most Linux systems.
+  local mode=$1 d; shift
+  local net=(--unshare-net) cards=()
+  if [[ $mode == net ]]; then
+    net=(--share-net --ro-bind "$(command -v uv)" /opt/uv)
+    [[ -d /run/systemd/resolve ]] && net+=(--ro-bind /run/systemd/resolve /run/systemd/resolve)     # where names are looked up
+  fi
+  for d in /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia-uvm-tools /dev/nvidia[0-9]*; do [[ -e $d ]] && cards+=(--dev-bind "$d" "$d"); done
+  exec bwrap --unshare-all "${net[@]}" --die-with-parent --new-session \
+    --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin --symlink usr/sbin /sbin \
+    --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+    --proc /proc --dev /dev "${cards[@]}" --ro-bind /sys /sys --tmpfs /tmp --tmpfs /run/user \
+    --bind "$FACE_DIR" /trial --chdir /trial --ro-bind "$SCRIPT_DIR/face_server.py" /opt/face_server.py \
+    --clearenv --setenv HOME /trial/home --setenv PATH /trial/venv/bin:/usr/bin:/bin --setenv LANG C.UTF-8 \
+    --setenv UV_CACHE_DIR /trial/uvcache --setenv UV_PYTHON_INSTALL_DIR /trial/python --setenv HF_HOME /trial/home/hf \
+    --setenv HF_HUB_DISABLE_TELEMETRY 1 --setenv DO_NOT_TRACK 1 --setenv TORCHINDUCTOR_CACHE_DIR /trial/home/inductor \
+    --setenv CUDA_DEVICE_ORDER PCI_BUS_ID --setenv CUDA_VISIBLE_DEVICES "${FACE_CARD:-0}" \
+    --setenv TRIAL_DTYPE "$FACE_NUMBERS" --setenv TRIAL_COMPILE 1 \
+    "$@"
+}
+
+card_of() {
+  # The graphics card (as nvidia-smi counts them) that a running program matching $1 was given.
+  # Read from what the program was started with, so it is known also while its model is asleep.
+  local pid card
+  for pid in $(pgrep -f "$1" 2>/dev/null); do
+    card=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^CUDA_VISIBLE_DEVICES=//p' | head -1)
+    [[ -n "$card" ]] && { echo "$card"; return 0; }
+  done
+  return 1
+}
+
+freest_card() {
+  # The card with the most free memory. "freest_card N M": rather not card N, as long as another
+  # one has M MiB free (two models that must not slow each other down go on different cards).
+  nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits 2>/dev/null \
+    | awk -F', ' -v not="${1:-}" -v needs="${2:-0}" '{ if ($2 + 0 > all) { all = $2 + 0; any = $1 }
+                                                       if ($1 != not && $2 + 0 > best) { best = $2 + 0; card = $1 } }
+                                                     END { if (card != "" && best >= needs) print card; else print any }'
+}
+
+stop_face() {        # matches only the program started by "llm.sh face"
+  pkill -f "face_server\.py --socket " 2>/dev/null || return 1
+  rm -f "$FACE_DIR/run/face.sock"
+  echo "Face:       stopped"
+}
+
 stop_tavern() {      # matches only a SillyTavern started by "llm.sh tavern" (it passes --port)
   if pkill -INT -f "server.js --port $TAVERN_PORT" 2>/dev/null; then
     echo "SillyTavern: stopped (port $TAVERN_PORT)"
@@ -1325,7 +1409,7 @@ stop_tavern() {      # matches only a SillyTavern started by "llm.sh tavern" (it
 
 cmd_stop() {
   #   ./llm.sh stop             everything that holds a model (the list below)
-  #   ./llm.sh stop ollama      just one backend: llama, ollama, lmstudio, mlx, studio, image or voice
+  #   ./llm.sh stop ollama      just one backend: llama, ollama, lmstudio, mlx, studio, image, voice or face
   #   ./llm.sh stop tavern      SillyTavern. Plain "stop" leaves it running: it uses no GPU
   #                             memory, and its page simply reconnects when a model is back.
   local any=1
@@ -1338,6 +1422,7 @@ cmd_stop() {
     tavern)   stop_tavern   && any=0 ;;
     image)    stop_image    && any=0 ;;
     voice)    stop_voice    && any=0 ;;
+    face)     stop_face     && any=0 ;;
     all)
       stop_llama    && any=0
       stop_ollama   && any=0
@@ -1345,8 +1430,9 @@ cmd_stop() {
       stop_mlx      && any=0
       stop_studio   && any=0
       stop_image    && any=0
-      stop_voice    && any=0 ;;
-    *) echo "usage: $0 stop [llama|ollama|lmstudio|mlx|studio|image|voice|tavern]     (no name = everything holding a model)"; exit 1 ;;
+      stop_voice    && any=0
+      stop_face     && any=0 ;;
+    *) echo "usage: $0 stop [llama|ollama|lmstudio|mlx|studio|image|voice|face|tavern]     (no name = everything holding a model)"; exit 1 ;;
   esac
   [[ $any == 0 ]] || echo "Nothing to stop."
   return 0
@@ -1860,7 +1946,8 @@ cmd_voice() {
   [[ -n "$snap" ]] || { echo "Its model files are not here yet:  $0 voice download"; exit 1; }
   if [[ $part == say && $PLATFORM == linux ]]; then
     # Cards counted as nvidia-smi counts them, so that the freest one is the one it names.
-    where=$(nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits 2>/dev/null | sort -t, -k2 -n -r | head -1 | cut -d, -f1)
+    # ... and rather not the card the face model draws on, if another has room (see cmd_face).
+    where=$(freest_card "$(card_of 'face_server\.py --socket ')" 9000)
     card=(CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="${where:-0}")
     set -- -ngl all -c 2048
   elif [[ $part == say ]]; then set -- -ngl all -c 2048
@@ -1871,6 +1958,67 @@ cmd_voice() {
   exec env "${card[@]}" "$server" -m "$snap$model" -mm "$snap$extra" \
     --host 127.0.0.1 --port "$port" --alias "voice-$part" "$@" -np 1 \
     --offline --no-webui --sleep-idle-seconds "$VOICE_IDLE" >"$LOG_DIR/voice-$part.log" 2>&1
+}
+
+cmd_face() {
+  # The model that draws a talking face, for the texting app's calls: one picture of a face and
+  # the sound of speech in, the face speaking out, drawn faster than it is watched. A program
+  # (the texting app) asks it; nobody types into it here. See the first lines of face_server.py.
+  #   ./llm.sh face install     one time: its maker's code, a Python of its own and the model's
+  #                             files, all into $FACE_DIR (17 GB)
+  #   ./llm.sh face             start it. It stays in this window until Ctrl-C, and ends by
+  #                             itself after $FACE_IDLE seconds without work.
+  #   ./llm.sh face where       the socket file a program asks it through (nothing if it is not installed)
+  #   ./llm.sh stop face        stop it
+  # It runs its maker's code SHUT IN (face_box above): that code sees its own folder and the
+  # graphics cards, and has no network at all. So there is no port: it is asked through a socket
+  # file in its folder, which only you can open. Nothing it is given or makes is written down.
+  # It takes the card that the speech model is NOT on (both on one card: too slow to watch).
+  local sock="$FACE_DIR/run/face.sock" voice
+  [[ $PLATFORM == linux ]] || { echo "The face model needs an NVIDIA graphics card and bubblewrap, so Linux."; exit 1; }
+  case "${1:-}" in
+    where) face_ready && echo "$sock"; return 0 ;;
+    install)
+      command -v bwrap >/dev/null || { echo "This needs bubblewrap (the 'bwrap' command), which shuts the maker's code in:  sudo apt install bubblewrap"; exit 1; }
+      command -v uv >/dev/null || { echo "This needs uv (https://docs.astral.sh/uv/), which installs Python programs."; exit 1; }
+      mkdir -p "$FACE_DIR"/{home,models,run,uvcache}
+      echo ">> The maker's code, into $FACE_DIR/code"
+      [[ -d "$FACE_DIR/code/.git" ]] || git clone -q "$FACE_CODE" "$FACE_DIR/code" || exit 1
+      git -C "$FACE_DIR/code" checkout -q "$FACE_COMMIT" 2>/dev/null || { echo "   that commit is not there: git -C $FACE_DIR/code fetch"; exit 1; }
+      # Two lines of it are changed, so that the kind of numbers can be chosen (face_flashhead.patch).
+      if git -C "$FACE_DIR/code" apply --check "$SCRIPT_DIR/face_flashhead.patch" 2>/dev/null; then
+        git -C "$FACE_DIR/code" apply "$SCRIPT_DIR/face_flashhead.patch" || exit 1
+      elif ! git -C "$FACE_DIR/code" apply -R --check "$SCRIPT_DIR/face_flashhead.patch" 2>/dev/null; then
+        echo "   !! face_flashhead.patch does not fit this code"; exit 1
+      fi
+      cp "$SCRIPT_DIR/face_needs.txt" "$FACE_DIR/needs.txt"
+      echo ">> A Python of its own and what it needs (PyTorch among it: several GB), into $FACE_DIR/venv"
+      ( face_box net bash -c "set -e
+          [ -f /trial/venv/pyvenv.cfg ] || /opt/uv venv -q --python 3.10 /trial/venv
+          /opt/uv pip install -q --python /trial/venv/bin/python $FACE_TORCH --index-url $FACE_TORCH_INDEX
+          /opt/uv pip install -q --python /trial/venv/bin/python -r /trial/needs.txt" ) || { echo "   !! that did not install; run this again"; exit 1; }
+      echo ">> The model's files: $FACE_REPO and $FACE_LISTENER_REPO (no account is used: nothing of yours is inside the box)"
+      ( face_box net bash -c "set -e
+          hf download $FACE_REPO --include 'Model_Lite/*' 'VAE_LTX/*' config.json model_index.json --local-dir /trial/models/SoulX-FlashHead-1_3B >/dev/null 2>&1
+          hf download $FACE_LISTENER_REPO --include '*.json' model.safetensors vocab.json --local-dir /trial/models/wav2vec2-base-960h >/dev/null 2>&1" ) \
+        || { echo "   !! that download failed; run this again to continue it"; exit 1; }
+      face_ready && echo ">> Ready:  $0 face" || { echo "   !! something is still missing"; exit 1; }
+      return ;;
+    "") ;;
+    *) echo "usage: $0 face     (also: face install, face where; to stop it: $0 stop face)"; exit 1 ;;
+  esac
+  face_ready || { echo "It is not installed yet:  $0 face install"; exit 1; }
+  command -v bwrap >/dev/null || { echo "This needs bubblewrap (the 'bwrap' command):  sudo apt install bubblewrap"; exit 1; }
+  if face_up; then echo ">> The face program is already running."; return; fi
+  mkdir -p "$LOG_DIR" "$FACE_DIR/run" "$FACE_DIR/home"
+  # Not the card the speech model works on. Counted (28 Dec 2026): 50 pictures a second with the
+  # speech model on the other card, 24 to 27 when both share one, and 25 are needed.
+  voice=$(card_of "llama-server.*--port $VOICE_SAY_PORT --alias voice-")
+  FACE_CARD=$(freest_card "$voice" 7000)
+  echo ">> face: SoulX-FlashHead Lite on card ${FACE_CARD:-0}, asked through $sock. Ctrl-C here stops it."
+  # "face_server.py --socket" in this order: "stop face" looks for it.
+  ( face_box nonet python /opt/face_server.py --socket /trial/run/face.sock --code /trial/code \
+      --model /trial/models/SoulX-FlashHead-1_3B --listener /trial/models/wav2vec2-base-960h --idle "$FACE_IDLE" ) >"$LOG_DIR/face.log" 2>&1
 }
 
 cmd_tavern() {
@@ -2104,6 +2252,7 @@ case "${1:-help}" in
   tavern)  cmd_tavern ;;
   image)   shift; cmd_image "$@" ;;
   voice)   shift; cmd_voice "$@" ;;
+  face)    shift; cmd_face "$@" ;;
   uchat)   shift; cmd_uchat "$@" ;;
   presets) cmd_presets ;;
   update-llama) shift; cmd_update_llama "$@" ;;
