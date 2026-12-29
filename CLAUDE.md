@@ -58,6 +58,19 @@ choices in plain language, and keep the comments in scripts teaching-oriented.
   and after loading the worker's output goes to `/dev/null`, so that no library can put
   words into a log. Errors are reported by their kind only. `stop voice` looks for
   `voice_server.py <name> --model`; keep that order. `voice engines` is read by the app.
+  Breeze has its maker's fast paths besides (`VOICE_BREEZE_FAST`, 29 Dec 2026; the counts are
+  above that setting): a request that says `fast` gets the model loaded that way when a card
+  has `BREEZE_FAST_ROOMY` to spare, and one that says `stream` gets the clip while it is made.
+  `/health` says `fast` only once that model has answered that it is ready (`loading` before):
+  the app's call window goes by it. The fast model takes the FULLER card that has the room
+  (`card_with(…, fullest=True)`): ComfyUI has a card of its own (`COMFY_GPU`) and needs it.
+  Keep three things: a clip that is broken off stops the model (the worker looks for "stop"
+  between two pieces, so its input is read from the pipe itself, never read ahead); a fast
+  load that failed is not tried again for ten minutes; and nothing but start, stop and the
+  kind of an error is noted for a streamed clip either. A speech worker and the face program
+  slow each other down on one card: each looks for the other's card first (`face_card` here,
+  `card_of` in `cmd_face`), and the face takes the FULLER card that still has room
+  (`fullest_card`), so that the roomier one is left for the speech model.
   `face` starts the model that draws a talking face for the texting app's calls (SoulX-FlashHead
   Lite; asked for by the owner on 29 Dec 2026, after a trial outside both repositories). It is
   the one thing here that runs somebody else's Python code on the graphics cards with the

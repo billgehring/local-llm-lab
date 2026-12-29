@@ -167,6 +167,17 @@ VOICE_BREEZE_NEEDS="torch==2.9.1 torchaudio==2.9.1 qwen-tts==0.1.1 transformers=
 # auto = float32 when the freest card has 18 GB to spare at the moment the model is loaded,
 # bfloat16 when it has not. Or name one of the two to have it always.
 VOICE_BREEZE_NUMBERS=auto
+# Breeze's fast paths (its maker's "--fast-all": the model's steps are recorded once and replayed).
+# Counted on the two RTX 8000 cards, 29 Dec 2026, eight sentences of a call in an invented voice:
+#   usual   1.86 s of work for a second of sound, the first sound after 0.39 s, 15 GB
+#   fast    0.91 s of work for a second of sound, the first sound after 0.19 s, 24 GB (float32 numbers);
+#           the same words (16 clips of 16). A load then takes about a minute (55 to 98 s in six
+#           loads; the longest the first time ever, while it compiles: kept in $VOICE_DIR/breeze/compiled).
+# So only the fast paths make sound quicker than it is played: a sentence of a call can then be
+# heard while it is made. auto = when a request asks for them (the texting app's calls do, its
+# voice notes do not) and a card has 24.6 GB to spare; the model is then loaded again that way.
+# on = always (it loads that way from the start); off = never.
+VOICE_BREEZE_FAST=auto
 VOICE_CHATTERBOX_REPO="ResembleAI/chatterbox-turbo"   # 3.8 GB, MIT. About 3 GB of a card while it works
 VOICE_CHATTERBOX_NEEDS="chatterbox-tts==0.1.7 setuptools<81"   # setuptools: its watermark part needs pkg_resources
 # A face (cmd_face): the model that draws a talking face for the texting app's calls
@@ -1391,6 +1402,16 @@ freest_card() {
                                                      END { if (card != "" && best >= needs) print card; else print any }'
 }
 
+fullest_card() {
+  # The card with the LEAST free memory that still has M MiB free. "fullest_card N M": rather not
+  # card N. For a small model that should leave the roomier card to a big one that comes later.
+  nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits 2>/dev/null \
+    | awk -F', ' -v not="${1:-}" -v needs="${2:-0}" '{ if ($2 + 0 > all) { all = $2 + 0; any = $1 }
+                                                       if ($2 + 0 >= needs && (fit == "" || $2 + 0 < least)) { least = $2 + 0; fit = $1 }
+                                                       if ($1 != not && $2 + 0 >= needs && (card == "" || $2 + 0 < best)) { best = $2 + 0; card = $1 } }
+                                                     END { if (card != "") print card; else if (fit != "") print fit; else print any }'
+}
+
 stop_face() {        # matches only the program started by "llm.sh face"
   pkill -f "face_server\.py --socket " 2>/dev/null || return 1
   rm -f "$FACE_DIR/run/face.sock"
@@ -1926,7 +1947,7 @@ cmd_voice() {
       echo ">> voice $part at http://127.0.0.1:$port. Ctrl-C here stops it."
       # "voice_server.py <name> --model" in this order: "stop voice" looks for it.
       exec "$VOICE_DIR/$part/.venv/bin/python" "$SCRIPT_DIR/voice_server.py" "$part" --model "$snap" \
-        --code "$VOICE_DIR/$part/code" --numbers "$VOICE_BREEZE_NUMBERS" --port "$port" --idle "$VOICE_IDLE" \
+        --code "$VOICE_DIR/$part/code" --numbers "$VOICE_BREEZE_NUMBERS" --fast "$VOICE_BREEZE_FAST" --port "$port" --idle "$VOICE_IDLE" \
         >"$LOG_DIR/voice-$part.log" 2>&1 ;;
     download)
       hf=$(find_hf) || exit 1
@@ -2013,8 +2034,11 @@ cmd_face() {
   mkdir -p "$LOG_DIR" "$FACE_DIR/run" "$FACE_DIR/home"
   # Not the card the speech model works on. Counted (28 Dec 2026): 50 pictures a second with the
   # speech model on the other card, 24 to 27 when both share one, and 25 are needed.
-  voice=$(card_of "llama-server.*--port $VOICE_SAY_PORT --alias voice-")
-  FACE_CARD=$(freest_card "$voice" 7000)
+  # And of the cards that are left, the FULLER one that still has the room: the face is small
+  # (6 GB), and Breeze on its fast paths needs 24 GB of one card, so the roomier card is left
+  # for it. (A call starts both at the same moment, and the face is the quicker to choose.)
+  voice=$(card_of "llama-server.*--port $VOICE_SAY_PORT --alias voice-" || card_of "voice_server\.py --worker ")
+  FACE_CARD=$(fullest_card "$voice" 7000)
   echo ">> face: SoulX-FlashHead Lite on card ${FACE_CARD:-0}, asked through $sock. Ctrl-C here stops it."
   # "face_server.py --socket" in this order: "stop face" looks for it.
   ( face_box nonet python /opt/face_server.py --socket /trial/run/face.sock --code /trial/code \

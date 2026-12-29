@@ -414,12 +414,31 @@ each gets a folder of its own under `~/voice-engines` (`VOICE_DIR`) and runs beh
 |---|---|---|---|---|
 | VoxCPM2 | Apache 2.0 | 8 GB | 0.6 to 0.7 s | yes, from a description |
 | Breeze TTS 2 | weights: research and **non-commercial** use only | 16 GB | about 2 s | yes, from a description |
+| Breeze TTS 2 on its fast paths | the same | 24 GB | 0.9 s | yes |
 | Chatterbox Turbo | MIT | 3 GB | 0.4 s | no: it goes on from a clip |
 
 Measured on the two RTX 8000 cards on 24 Dec 2026. Breeze is made for newer cards: its maker
 loads it with "bfloat16" numbers, which these cards do not have. `VOICE_BREEZE_NUMBERS` in
 `llm.sh` says what was tried (`float32` is the setting; `float16` does not work at all). Every
 clip Chatterbox makes carries its maker's watermark, which cannot be heard.
+
+**Breeze's fast paths** (29 Dec 2026). Breeze's maker ships a faster way to run it ("fast-all":
+the steps of the model are recorded once and replayed). Counted here on eight sentences of a
+call in an invented voice: 0.91 s of work for a second of sound against 1.86 s, the first sound
+after 0.19 s against 0.39 s, the same words (16 clips of 16). Only that way is sound made
+faster than it is played, so only that way can a sentence of a call be heard while it is being
+made. The price is 24 GB of one card against 15, and about a minute for every load (55 to 98 s
+in six loads; the first one ever compiles, and what it compiled is kept in
+`~/voice-engines/breeze/compiled`). So `VOICE_BREEZE_FAST=auto` loads the model that way only
+when a request asks for it (`"fast": true`: the texting app's calls do, its voice notes do not)
+and a card has 24.6 GB to spare; the model that was loaded the usual way is stopped first. Of
+two cards that have the room it takes the fuller one, so that the other is left to ComfyUI and
+the face. A voice note that comes while the model is loaded this way is made by it as well
+(tried with a manner, an invented voice and a note of 23 seconds: the right words in 8 clips
+of 8). `/health` says `loading` while a model loads, and `fast` only once it is ready. A
+request can also ask for the clip while it is made (`"stream": true`): a WAV heading without a
+length, then the sound as it comes, as llama-server does it for VoxCPM2; whoever stops reading
+stops the model too. `on` loads it that way always, `off` never.
 
 The model is held by a second copy of `voice_server.py` (the "worker"), started on the card
 with the most free memory and stopped after `VOICE_IDLE` quiet seconds, which gives back all
@@ -460,9 +479,11 @@ an error).
 | the same, while ComfyUI makes a picture on that card | 1.19 s: slower than it is watched |
 | the same, with the speech model working on that card | 0.9 to 1.0 s (24 to 27 pictures a second, and 25 are needed) |
 
-So it has to have a card to itself while it draws. `llm.sh face` takes the card with the
-most free memory that the speech model (`voice say`) is not on, and `voice say` in turn
-avoids the face's card. The model's maker ships it in "bfloat16" numbers, which these cards
+So it has to have a card to itself while it draws. `llm.sh face` takes a card that no speech
+model is on (`voice say`, or the worker of `voice breeze` or `voice chatterbox`), and of the
+cards that have the room the FULLER one: the face is small, and Breeze on its fast paths needs
+24 GB of one card, so the roomier card is left for it. The speech models in turn avoid the
+face's card where another has the room. The model's maker ships it in "bfloat16" numbers, which these cards
 do slowly (6 pictures a second); `FACE_NUMBERS=float16` and the two changed lines in
 `face_flashhead.patch` are what make it fast here. On a newer card neither should be needed.
 
